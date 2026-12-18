@@ -2030,6 +2030,7 @@ dependencies = [
  "natord",
  "png 0.17.16",
  "rfd",
+ "serde",
  "serde_json",
  "tempfile",
  "windows",

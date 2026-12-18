@@ -1,13 +1,34 @@
 use ::image::{metadata::Orientation, ImageDecoder};
+#[test]
+fn jpeg_aliases_and_webp() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for ext in ["jif", "jfif", "jpe", "webp"] {
+        let path = dir.path().join(format!("sample.{ext}"));
+        let format = if ext == "webp" {
+            image::ImageFormat::WebP
+        } else {
+            image::ImageFormat::Jpeg
+        };
+        image::RgbImage::new(8, 4).save_with_format(&path, format)?;
+        assert!(supported(&path));
+        assert_eq!(dimensions(&path)?, (8, 4));
+        assert_eq!(decode_file(&path)?.width(), 8);
+    }
+    Ok(())
+}
 pub fn decode_file(p: &Path) -> image::ImageResult<image::DynamicImage> {
-    let mut decoder = image::ImageReader::open(p)?.into_decoder()?;
+    let mut decoder = image::ImageReader::open(p)?
+        .with_guessed_format()?
+        .into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut im = image::DynamicImage::from_decoder(decoder)?;
     im.apply_orientation(orientation);
     Ok(im)
 }
 pub fn dimensions(p: &Path) -> image::ImageResult<(u32, u32)> {
-    let mut d = image::ImageReader::open(p)?.into_decoder()?;
+    let mut d = image::ImageReader::open(p)?
+        .with_guessed_format()?
+        .into_decoder()?;
     let (w, h) = d.dimensions();
     use Orientation::*;
     Ok(match d.orientation() {
@@ -30,7 +51,31 @@ pub fn supported(p: &Path) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "tga"
+        "jif"
+            | "jfif"
+            | "jfi"
+            | "jpe"
+            | "apng"
+            | "dib"
+            | "pnm"
+            | "ppm"
+            | "pgm"
+            | "pbm"
+            | "pam"
+            | "hdr"
+            | "dds"
+            | "ff"
+            | "farbfeld"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "tga"
     )
 }
 pub fn extract(path: &Path) -> Result<tempfile::TempDir> {

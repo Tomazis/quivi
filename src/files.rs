@@ -23,12 +23,9 @@ impl State {
         let mut paths = Vec::new();
         if let Some(dir) = &self.folder {
             match fs::read_dir(dir) {
-                Ok(entries) => paths.extend(
-                    entries
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| supported(p) && p.is_file()),
-                ),
+                Ok(entries) => paths.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+                    supported(p) && p.is_file() && browser::visible(p, self.opts.hidden)
+                })),
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                     self.message = e.to_string();
                     return;
@@ -46,6 +43,8 @@ impl State {
         );
         let missing = focus.as_ref().is_some_and(|p| !paths.contains(p));
         self.files = paths;
+        self.load_dirs();
+        self.player = Default::default();
         self.refresh_textures = true;
         self.loaded = None;
         self.search = search::Search::default();
