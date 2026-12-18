@@ -1,0 +1,386 @@
+use super::*;
+use std::os::windows::fs::MetadataExt;
+pub fn visible(path: &Path, hidden: bool) -> bool {
+    hidden
+        || (!name(path).starts_with('.')
+            && path
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_attributes() & 2 == 0))
+}
+fn children(dir: &Path, hidden: bool) -> Vec<PathBuf> {
+    let mut list = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| {
+                kind.is_dir() || (kind.is_file() && archives::supported_archive(&entry.path()))
+            })
+        })
+        .map(|entry| entry.path())
+        .filter(|path| visible(path, hidden))
+        .collect::<Vec<_>>();
+    list.sort_by(|left, right| natord::compare_ignore_case(&name(left), &name(right)));
+    list
+}
+impl State {
+    pub fn load_dirs(&mut self) {
+        self.dirs = self
+            .folder
+            .as_deref()
+            .map(|dir| children(dir, self.opts.hidden))
+            .unwrap_or_default();
+        self.selected_dir = self
+            .selected_dir
+            .take()
+            .filter(|path| self.dirs.contains(path));
+    }
+    pub fn parent(&mut self) {
+        if let Some(old) = self.location().cloned() {
+            if let Some(dir) = old.parent() {
+                self.open(vec![dir.to_owned()]);
+                if self.dirs.contains(&old) {
+                    self.manager
+                        .selection
+                        .click(&old, &self.dirs, &self.files, Modifiers::NONE);
+                    self.selected_dir = Some(old);
+                }
+            }
+        }
+    }
+    pub fn sibling(&mut self, delta: isize) {
+        let Some(dir) = self.location() else { return };
+        let Some(parent) = dir.parent() else { return };
+        let dirs = children(parent, self.opts.hidden);
+        if let Some(index) = dirs.iter().position(|path| path == dir) {
+            let next = (index as isize + delta).rem_euclid(dirs.len() as isize);
+            self.open(vec![dirs[next as usize].clone()])
+        }
+    }
+    fn select_entry(&mut self, path: PathBuf, modifiers: Modifiers, reveal: bool) {
+        let mut selection = std::mem::take(&mut self.manager.selection);
+        if !selection.active
+            && !self.waiting
+            && (modifiers.command || modifiers.ctrl || modifiers.shift)
+        {
+            if let Some(current) = self.current() {
+                selection.click(&current, &self.dirs, &self.files, Modifiers::NONE)
+            }
+        }
+        selection.click(&path, &self.dirs, &self.files, modifiers);
+        if let Some(index) = self.files.iter().position(|file| file == &path) {
+            self.select(index);
+            self.reveal = reveal;
+        } else {
+            self.selected_dir = selection.paths.contains(&path).then_some(path);
+        }
+        self.manager.selection = selection;
+    }
+    pub fn extend_selection(&mut self, down: bool, additive: bool) {
+        let Some(focus) = self.selected_dir.clone().or_else(|| self.current()) else {
+            return;
+        };
+        let entries = self.dirs.iter().chain(&self.files);
+        let Some(index) = entries.clone().position(|path| *path == focus) else {
+            return;
+        };
+        let next = if down {
+            index + 1
+        } else {
+            index.saturating_sub(1)
+        };
+        if let Some(path) = entries.skip(next).next().cloned() {
+            self.select_entry(
+                path,
+                Modifiers {
+                    shift: true,
+                    ctrl: additive,
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+    }
+    pub fn sidebar(&mut self, ui: &mut Ui, cache: &mut Cache) {
+        ui.add_space(5.);
+        if panel_title(
+            ui,
+            &if self.manager.selection.active {
+                format!(
+                    "{} · {}/{}",
+                    self.tr("File list"),
+                    self.manager.selection.paths.len(),
+                    self.files.len() + self.dirs.len()
+                )
+            } else {
+                format!(
+                    "{} · {}",
+                    self.tr("File list"),
+                    self.files.len() + self.dirs.len()
+                )
+            },
+        ) {
+            self.hide_files = true
+        }
+        ui.separator();
+        let mut open = None;
+        let mut command = None;
+        let mut clicked = None;
+        let language = self.opts.language;
+        let inside_archive = self.archive.is_some();
+        let saved_destination = self.opts.move_to.as_ref().is_some_and(|path| path.is_dir());
+        let mut row_menu = |response: &Response, path: &Path| {
+            if response.clicked() || response.secondary_clicked() {
+                clicked = Some((
+                    path.to_owned(),
+                    response.secondary_clicked(),
+                    response.ctx.input(|input| input.modifiers),
+                ))
+            }
+            response.context_menu(|ui| {
+                let labels: &[&str] = if inside_archive {
+                    &[
+                        "Select all",
+                        "Move archive...",
+                        "Move archive to last folder",
+                        "Delete archive",
+                    ]
+                } else {
+                    &[
+                        "New folder",
+                        "Select all",
+                        "Move...",
+                        "Move to last folder",
+                        "Delete",
+                    ]
+                };
+                for &label in labels {
+                    if label.ends_with("last folder") && !saved_destination {
+                        continue;
+                    }
+                    if ui.button(options::tr(language, label)).clicked() {
+                        command = Some(label);
+                        ui.close_menu()
+                    }
+                }
+            });
+        };
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    self.folder
+                        .as_ref()
+                        .and_then(|directory| directory.parent())
+                        .is_some(),
+                    Button::image(Icon::Parent.image(ui)),
+                )
+                .on_hover_text(self.tr("Open parent"))
+                .clicked()
+            {
+                self.parent()
+            }
+            if ui
+                .add(Button::image_and_text(
+                    Icon::Folder.image(ui),
+                    self.tr("Browse..."),
+                ))
+                .clicked()
+            {
+                open = FileDialog::new().pick_folder()
+            }
+            if ui
+                .add_enabled(
+                    self.folder.is_some() && self.archive.is_none(),
+                    Button::new("+"),
+                )
+                .on_hover_text(self.tr("New folder"))
+                .clicked()
+            {
+                self.command("New folder", ui.ctx())
+            }
+            if ui
+                .add_enabled(
+                    self.has_selection() && self.archive.is_none(),
+                    Button::new("🗑"),
+                )
+                .on_hover_text(self.tr("Delete"))
+                .clicked()
+            {
+                self.command("Delete", ui.ctx())
+            }
+        });
+        if let Some(dir) = self.location() {
+            ui.add(Label::new(dir.display().to_string()).truncate())
+                .on_hover_text(dir.display().to_string());
+        }
+
+        if !self.dirs.is_empty() {
+            ScrollArea::vertical()
+                .id_salt("directories")
+                .max_height((ui.available_height() * 0.32).max(64.))
+                .show_rows(ui, 23., self.dirs.len(), |ui, range| {
+                    for index in range {
+                        let path = &self.dirs[index];
+                        let response = ui
+                            .add_sized(
+                                [ui.available_width(), 23.],
+                                Button::image_and_text(
+                                    if path.is_dir() {
+                                        Icon::Folder
+                                    } else {
+                                        Icon::View
+                                    }
+                                    .image(ui),
+                                    name(path),
+                                )
+                                .selected(
+                                    self.manager.selection.paths.contains(path)
+                                        || (!self.manager.selection.active
+                                            && self.selected_dir.as_ref() == Some(path)),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(path.display().to_string());
+                        row_menu(&response, path);
+                        if response.double_clicked() {
+                            open = Some(path.clone())
+                        }
+                    }
+                });
+            ui.separator();
+        }
+        if let Some(path) = open {
+            self.open(vec![path]);
+            ui.ctx().request_repaint();
+            return;
+        }
+        if self.files.is_empty() {
+            ui.label(if self.folder.is_some() {
+                local("No images in this folder.")
+            } else {
+                local("Open a folder to browse its images.")
+            });
+        } else {
+            self.sort_controls(ui);
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+            let row = if self.opts.thumbnails { 68. } else { 28. };
+            let stride = row + ui.spacing().item_spacing.y;
+            let mut area = ScrollArea::vertical()
+                .id_salt("files-scroll")
+                .auto_shrink([false, false]);
+            if std::mem::take(&mut self.reveal) {
+                area = area.vertical_scroll_offset(
+                    ((self.index as f32 + 0.5) * stride - ui.available_height() / 2.).max(0.),
+                )
+            }
+            area.show_rows(ui, row, self.files.len(), |ui, range| {
+                for index in range {
+                    let path = &self.files[index];
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row),
+                        Sense::click_and_drag(),
+                    );
+                    if self.manager.selection.paths.contains(path)
+                        || (!self.manager.selection.active && !self.waiting && self.index == index)
+                    {
+                        ui.painter()
+                            .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
+                    } else if response.hovered() {
+                        ui.painter()
+                            .rect_filled(rect, 3., ui.visuals().widgets.hovered.bg_fill);
+                    }
+                    let mut text_left = rect.left() + 6.;
+                    if self.opts.thumbnails {
+                        if let Some(Ok((tex, size))) = cache.get(path, true) {
+                            let dst = Rect::from_center_size(
+                                pos2(text_left + 30., rect.center().y),
+                                size * (60. / size.max_elem()),
+                            );
+                            ui.painter().image(
+                                tex.id(),
+                                dst,
+                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                Color32::WHITE,
+                            );
+                        }
+                        text_left += 66.;
+                    }
+                    let mut text = rect;
+                    text.min.x = text_left;
+                    ui.painter()
+                        .with_clip_rect(text.intersect(ui.clip_rect()))
+                        .text(
+                            text.left_center(),
+                            Align2::LEFT_CENTER,
+                            name(path),
+                            FontId::proportional(13.),
+                            ui.visuals().text_color(),
+                        );
+                    self.sources.push((
+                        rect.intersect(ui.clip_rect()),
+                        index,
+                        DragSource::FileList,
+                    ));
+                    let response = response.on_hover_text(path.display().to_string());
+                    row_menu(&response, path);
+                    if response.double_clicked() && self.board {
+                        self.toggle_view()
+                    }
+                }
+            });
+        }
+        if let Some((path, secondary, mut modifiers)) = clicked {
+            if !(secondary && self.manager.selection.paths.contains(&path)) {
+                if secondary {
+                    modifiers = Modifiers::NONE
+                }
+                self.select_entry(path, modifiers, false);
+            }
+            ui.ctx().request_repaint();
+        }
+        if let Some(label) = command {
+            self.command(label, ui.ctx())
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selection_from_active_image() {
+        let mut state = State::default();
+        state.files = ["Page 1", "Page 2", "Page 3"].map(PathBuf::from).to_vec();
+        state.select_entry(state.files[1].clone(), Modifiers::CTRL, false);
+        assert_eq!(state.selected_paths(), state.files[..2]);
+        state.extend_selection(true, false);
+        assert_eq!(state.selected_paths(), state.files[1..]);
+        state.extend_selection(false, false);
+        assert_eq!(state.selected_paths(), state.files[1..2]);
+    }
+    #[test]
+    fn folders_and_hidden() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        for directory in ["one", "two"] {
+            std::fs::create_dir(root.join(directory))?
+        }
+        std::fs::write(root.join(".hidden.jpg"), [])?;
+        let mut state = State::default();
+        state.open(vec![root.to_owned()]);
+        assert_eq!(state.dirs.len(), 2);
+        assert!(state.files.is_empty());
+        state.open(vec![root.join("one")]);
+        state.sibling(1);
+        assert_eq!(state.folder, Some(root.join("two")));
+        state.parent();
+        assert_eq!(state.folder.as_deref(), Some(root));
+        assert_eq!(state.selected_paths(), vec![root.join("two")]);
+        state.command("Delete", &Context::default());
+        assert_eq!(state.manager.deletion, vec![root.join("two")]);
+        state.manager.deletion.clear();
+        state.opts.hidden = true;
+        state.rescan();
+        assert_eq!(state.files.len(), 1);
+        Ok(())
+    }
+}

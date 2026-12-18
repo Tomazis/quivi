@@ -1,0 +1,23 @@
+[package]
+name="quivi"
+version="0.2.0"
+edition="2021"
+description="Windows image viewer and comic reader with a zoomable folder canvas"
+license="MIT"
+repository="https://github.com/Tomazis/quivi"
+readme="README.md"
+[dependencies]
+arboard={version="3.7",default-features=false,features=["image-data"]}
+eframe={version="0.31",default-features=false,features=["glow","default_fonts"]}
+image={version="0.25",default-features=false,features=["png","jpeg","webp","bmp","gif","tiff","ico","tga","pnm","hdr","dds","ff"]}
+rfd="0.15"
+windows={version="0.52",features=["implement","Win32_Foundation","Win32_Graphics_Gdi","Win32_System_Com","Win32_System_Com_StructuredStorage","Win32_System_Ole","Win32_System_SystemServices","Win32_System_Variant","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_UI_WindowsAndMessaging","Win32_UI_Accessibility","Win32_Storage_FileSystem"]}
+serde_json="1"
+serde={version="1",features=["derive"]}
+png="0.17"
+kamadak-exif="0.6"
+zip={version="2",default-features=false,features=["deflate"]}
+tempfile="3"
+natord="1"
+[profile.release]
+opt-level=2
