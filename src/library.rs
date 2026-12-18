@@ -32,6 +32,14 @@ impl State {
         if self.descending {
             self.files.reverse()
         }
+        self.canvas_cache.ranks = self
+            .files
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(i, p)| (p, i))
+            .collect();
+        self.status_size = None;
         self.index = focus
             .and_then(|p| self.files.iter().position(|f| *f == p))
             .unwrap_or(0);

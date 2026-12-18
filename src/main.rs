@@ -40,6 +40,12 @@ fn main() -> eframe::Result {
                 .and_then(|p| std::fs::read_to_string(p).ok())
                 .as_deref()
                 == Some("zoom");
+            if let Some(limit) = preference()
+                .and_then(|p| std::fs::read_to_string(p.with_file_name("canvas-cache.txt")).ok())
+                .and_then(|v| v.trim().parse::<usize>().ok())
+            {
+                app.state.canvas_cache.limit = limit.clamp(1, 10000);
+            }
             app.state.reset();
             app.state
                 .open(std::env::args_os().skip(1).map(PathBuf::from).collect());
@@ -65,6 +71,8 @@ struct State {
     search: search::Search,
     index: usize,
     board: bool,
+    canvas_cache: CanvasCache,
+    status_size: Option<(usize, Vec2)>,
     camera: Option<(usize, f32, Vec2)>,
     zoom_click: bool,
     settings: bool,
@@ -221,6 +229,9 @@ impl State {
         self.files.get(self.index).cloned()
     }
     fn select(&mut self, i: usize) {
+        if i != self.index {
+            self.canvas_cache.backward = i < self.index;
+        }
         self.index = i;
         self.reveal = true;
         if self.board {
@@ -656,10 +667,21 @@ impl eframe::App for Viewer {
             ui.horizontal(|ui| {
                 if let Some(p) = s.current() {
                     ui.strong(format!("{} / {n}", s.index + 1));
-                    let dimensions = match cache.get(&p, s.board) {
-                        Some(Ok((_, size))) => format!("{} × {} px", size.x, size.y),
-                        Some(Err(_)) => "—".into(),
-                        None => "…".into(),
+                    // The status bar must not keep an off-screen image resident.
+                    let size = s
+                        .status_size
+                        .filter(|(i, _)| *i == s.index)
+                        .map(|(_, size)| size);
+                    let dimensions = match size {
+                        Some(size) => format!("{} × {} px", size.x, size.y),
+                        None => match cache.get(&p, s.board) {
+                            Some(Ok((_, size))) => {
+                                s.status_size = Some((s.index, size));
+                                format!("{} × {} px", size.x, size.y)
+                            }
+                            Some(Err(_)) => "—".into(),
+                            None => "…".into(),
+                        },
                     };
                     ui.label(dimensions).on_hover_text("Image width × height");
                     if s.file_size.as_ref().map(|(i, _)| *i) != Some(s.index) {
@@ -697,6 +719,7 @@ impl eframe::App for Viewer {
         });
         if s.settings {
             let previous = s.zoom_click;
+            let previous_limit = s.canvas_cache.limit;
             Window::new("Settings")
                 .open(&mut s.settings)
                 .collapsible(false)
@@ -706,13 +729,31 @@ impl eframe::App for Viewer {
                     ui.radio_value(&mut s.zoom_click, false, "Return to canvas");
                     ui.radio_value(&mut s.zoom_click, true, "Toggle between 2× and fit");
                     ui.weak("Use × to return to the canvas at any time.");
+                    ui.separator();
+                    ui.strong("Canvas cache");
+                    ui.horizontal(|ui|{
+                        ui.label("Keep up to");
+                        ui.add(DragValue::new(&mut s.canvas_cache.limit).range(1..=10000).speed(1));
+                        ui.label("images");
+                    });
+                    ui.label("Visible images stay loaded.");
+                    ui.weak("Off-screen images are released from the opposite\nend of the list as you scroll. Memory limit: 512 MiB.");
                 });
-            if previous != s.zoom_click {
+            if previous != s.zoom_click || previous_limit != s.canvas_cache.limit {
                 let result = preference()
                     .ok_or_else(|| std::io::Error::other("Missing AppData folder"))
                     .and_then(|path| {
                         std::fs::create_dir_all(path.parent().unwrap())?;
-                        std::fs::write(path, if s.zoom_click { "zoom" } else { "canvas" })
+                        if previous_limit != s.canvas_cache.limit {
+                            std::fs::write(
+                                path.with_file_name("canvas-cache.txt"),
+                                s.canvas_cache.limit.to_string(),
+                            )?;
+                        }
+                        if previous != s.zoom_click {
+                            std::fs::write(path, if s.zoom_click { "zoom" } else { "canvas" })?;
+                        }
+                        Ok::<(), std::io::Error>(())
                     });
                 if let Err(e) = result {
                     s.message = format!("Could not save settings. {e}")
@@ -756,6 +797,9 @@ impl eframe::App for Viewer {
                     || (r.dragged_by(PointerButton::Primary) && s.drag_origin.is_none()))
                     && s.editor.incoming.is_none()
                 {
+                    if s.board {
+                        s.canvas_cache.pan(r.drag_delta())
+                    }
                     s.pan += r.drag_delta()
                 }
                 if let Some(mouse) = r.hover_pos() {
@@ -946,7 +990,7 @@ impl eframe::App for Viewer {
             s.clipboard_action(ctx, false)
         }
         s.confirm_drop(ctx);
-        cache.finish();
+        cache.finish(s.board.then_some(&s.canvas_cache));
     }
 }
 #[cfg(test)]
