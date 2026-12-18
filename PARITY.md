@@ -1,6 +1,6 @@
 # Чеклист переноса Quivi на Rust
 
-Сравнение [Quivi-64 2.0.11](VERSION.txt) и Quivi Rust 0.2.0 после [первого сравнения](https://github.com/Tomazis/quivi/tree/6df66da) по исходникам. «Готово» означает, что сценарий реализован в коде. Отдельно указаны ручные проверки Windows, требующие выбора пользователя. «Частично» отмечает различия в поведении, «нет» — отсутствующие возможности. Проверки ниже предназначены для ручной приёмки. Для удаления, переноса и установки используйте тестовые копии и отдельный профиль Windows.
+Сравнение [Quivi-64 2.0.11](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/VERSION.txt) и Quivi Rust 0.2.0 после [первого сравнения](https://github.com/Tomazis/quivi/tree/6df66da) по исходникам. «Готово» означает, что сценарий реализован в коде. Отдельно указаны ручные проверки Windows, требующие выбора пользователя. «Частично» отмечает различия в поведении, «нет» — отсутствующие возможности. Проверки ниже предназначены для ручной приёмки. Для удаления, переноса и установки используйте тестовые копии и отдельный профиль Windows.
 
 ## После ревью
 
@@ -9,7 +9,7 @@
 
 ## Установка и запуск
 
-Оригинал — [Inno Setup](Quivi.iss.tmpl), [ассоциации](quivilib/control/file_association.py). Rust — [запуск](src/main.rs), [расширения](src/images.rs).
+Оригинал — [Inno Setup](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/Quivi.iss.tmpl), [ассоциации](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/control/file_association.py). Rust — [запуск](src/main.rs), [расширения](src/images.rs).
 
 - [x] **Готово.** Передать программе путь к файлу с пробелами и кириллицей. Проверить выбор нужной картинки и переход к соседним.
 - [ ] **Проверка Windows.** В [установщике](installer.nsi) зарегистрированы OpenWithProgids и RegisteredApplications. В отдельном профиле проверить отображение Quivi в «Открыть с помощью» и приложениях по умолчанию.
@@ -17,7 +17,7 @@
 
 ## File и Folder
 
-Оригинал — [команды](quivilib/model/commandenum.py), [список](quivilib/control/file_list.py), [архивы](quivilib/model/container/compressed.py). Rust — [меню](src/commands.rs), [панель](src/browser.rs), [файлы](src/files.rs), [загрузка](src/images.rs).
+Оригинал — [команды](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/model/commandenum.py), [список](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/control/file_list.py), [архивы](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/model/container/compressed.py). Rust — [меню](src/commands.rs), [панель](src/browser.rs), [файлы](src/files.rs), [загрузка](src/images.rs).
 
 - [x] **Готово.** Открыть папку, войти в подпапку двойным нажатием и через Enter, вернуться через `..`, перейти в соседнюю папку и обновить список через F5.
 - [x] **Готово.** Переключить миниатюры и показ скрытых файлов. Проверить файл с атрибутом Hidden и скрытую папку.
@@ -30,7 +30,7 @@
 
 ## View и чтение
 
-Оригинал — [описание поведения](README.md), [масштаб и перемещение](quivilib/model/commandenum.py), [просмотр](quivilib/control/canvas/canvas.py). Rust — [отрисовка](src/main.rs), [анимация](src/playback.rs), [настройки](src/options.rs).
+Оригинал — [описание поведения](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/README.md), [масштаб и перемещение](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/model/commandenum.py), [просмотр](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/control/canvas/canvas.py). Rust — [отрисовка](src/main.rs), [анимация](src/playback.rs), [настройки](src/options.rs).
 
 - [x] **Готово.** Проверить приближение, отдаление, 100%, вписывание по ширине, высоте, окну, заданную ширину и оба направления поворота.
 - [x] **Готово.** В Settings → Viewing → Fit проверить четыре режима if larger. [Проверка масштаба](src/reading.rs) учитывает плотность экрана.
@@ -42,7 +42,7 @@
 
 ## Favorites
 
-Оригинал — [избранное](quivilib/model/favorites.py), [сохранённые пути](quivilib/model/savedpath.py). Rust — [добавление и удаление](src/commands.rs), [восстановление](src/main.rs).
+Оригинал — [избранное](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/model/favorites.py), [сохранённые пути](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/model/savedpath.py). Rust — [добавление и удаление](src/commands.rs), [восстановление](src/main.rs).
 
 - [x] **Готово.** Добавить обычную папку в избранное, перейти к ней после перезапуска, убрать из списка.
 - [x] **Готово.** Сохранить закладку страницы папки, заменить её другой страницей, открыть последнюю закладку. Проверить ограничение одной закладкой, автопереход и удаление при открытии.
@@ -51,7 +51,7 @@
 
 ## Настройки и Help
 
-Оригинал — [панели настроек](quivilib/gui/options), [меню](quivilib/control/menu.py), [обновления](quivilib/control/check_update.py). Rust — [настройки](src/options.rs), [команды](src/commands.rs).
+Оригинал — [панели настроек](https://github.com/Tomazis/quivi/tree/2988b1664ac840d239de6e483df7af698081f144/quivilib/gui/options), [меню](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/control/menu.py), [обновления](https://github.com/Tomazis/quivi/blob/2988b1664ac840d239de6e483df7af698081f144/quivilib/control/check_update.py). Rust — [настройки](src/options.rs), [команды](src/commands.rs).
 
 - [x] **Готово.** Задать стартовую папку и цвет фона, отключить открытие первой страницы. Проверить сохранение после OK, отмену через Cancel и переносной режим в доступной для записи папке.
 - [x] **Готово.** Назначить, удалить и сбросить сочетания, включая Delete image, Delete archive и режимы масштаба.

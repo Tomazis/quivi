@@ -2,6 +2,10 @@
 name="quivi"
 version="0.2.0"
 edition="2021"
+description="Windows image viewer and comic reader with a zoomable folder canvas"
+license="MIT"
+repository="https://github.com/Tomazis/quivi"
+readme="README.md"
 [dependencies]
 arboard={version="3.7",default-features=false,features=["image-data"]}
 eframe={version="0.31",default-features=false,features=["glow","default_fonts"]}

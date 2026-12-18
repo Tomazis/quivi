@@ -322,10 +322,10 @@ impl State {
             "About..." => self.about = true,
             "Keyboard & mouse" => self.guide = true,
             "Help (online)..." => ctx.open_url(OpenUrl::new_tab(
-                "https://github.com/Tomazis/quivi/blob/rust-viewer/RUST.md",
+                "https://github.com/Tomazis/quivi/blob/master/RUST.md",
             )),
             "Feedback / Support (online)..." => ctx.open_url(OpenUrl::new_tab(
-                "https://github.com/Tomazis/quivi/blob/rust-viewer/RUST.md#feedback",
+                "https://github.com/Tomazis/quivi/blob/master/RUST.md#feedback",
             )),
             _ => {}
         }
@@ -511,7 +511,7 @@ impl State {
                 ui.label("Based on Quivi by Conrado Porto Lopes Gouvêa and Quivi-64.");
                 ui.hyperlink_to(
                     "Source and license",
-                    "https://github.com/Tomazis/quivi/tree/rust-viewer",
+                    "https://github.com/Tomazis/quivi/tree/master",
                 );
             });
         Window::new(local("Keyboard & mouse")).open(&mut self.guide).show(ctx,|ui|{

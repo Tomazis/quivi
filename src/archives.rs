@@ -100,7 +100,7 @@ fn archive_bookmarks_survive_reopening() -> Result<()> {
     let mut writer = zip::ZipWriter::new(std::fs::File::create(&archive)?);
     for filename in ["page01.png", "page02.png"] {
         writer.start_file(filename, zip::write::SimpleFileOptions::default())?;
-        writer.write_all(include_bytes!("../tests/python.png"))?;
+        writer.write_all(include_bytes!("../tests/sample.png"))?;
     }
     writer.finish()?;
     let mut state = State::default();

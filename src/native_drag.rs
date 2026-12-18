@@ -166,7 +166,7 @@ fn shell_file_format() -> super::Result<()> {
     unsafe {
         OleInitialize(None)?;
         let _ole = Ole;
-        let data = shell_data(&std::env::current_dir()?.join("tests/python.png"))?;
+        let data = shell_data(&std::env::current_dir()?.join("tests/sample.png"))?;
         let format = FORMATETC {
             cfFormat: CF_HDROP.0,
             dwAspect: DVASPECT_CONTENT.0,

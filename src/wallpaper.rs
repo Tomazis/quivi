@@ -220,7 +220,7 @@ impl State {
 }
 #[test]
 fn preview_layout() -> Result<()> {
-    let mut wallpaper = Wallpaper::new("tests/python.png".into());
+    let mut wallpaper = Wallpaper::new("tests/sample.png".into());
     wallpaper.screen = vec2(100., 100.);
     let fit = wallpaper.render()?;
     assert_eq!(fit.get_pixel(0, 0).0, wallpaper.color);
