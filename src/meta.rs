@@ -71,7 +71,7 @@ pub fn read(p: &Path) -> Meta {
     let mut m = Meta::default();
     if let Ok((w, h)) = crate::images::dimensions(p) {
         m.dimensions = format!(
-            "{w} × {h}   ·   {} КБ",
+            "{w} × {h}   ·   {} KB",
             p.metadata().map_or(0, |f| f.len() / 1024)
         );
     }
@@ -199,7 +199,7 @@ pub fn read(p: &Path) -> Meta {
         m.nodes = format!("{:#}", w["nodes"])
     }
     if m.summary.is_empty() {
-        m.summary = "Нет параметров генерации. См. исходные данные.".into()
+        m.summary = "No generation settings found. Check Raw data for other metadata.".into()
     }
     m
 }

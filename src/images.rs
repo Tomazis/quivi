@@ -42,7 +42,7 @@ pub fn extract(path: &Path) -> Result<tempfile::TempDir> {
         if let Some(name) = entry.enclosed_name().filter(|x| supported(x)) {
             total += entry.size();
             if total > 4_000_000_000u64 {
-                return Err("Архив слишком большой".into());
+                return Err("Choose an archive with less than 4 GB of images.".into());
             }
             let path = dir.path().join(format!(
                 "{n}_{}",
@@ -67,7 +67,7 @@ pub fn stitch(paths: &[PathBuf], vertical: bool, dest: &Path) -> Result<()> {
         }
     }
     if w as u64 * h as u64 > 200_000_000 {
-        return Err("Слишком большой результат".into());
+        return Err("Remove images to stay under 200 megapixels.".into());
     }
     let mut out = image::RgbaImage::new(w, h);
     let mut offset = 0;
@@ -75,7 +75,7 @@ pub fn stitch(paths: &[PathBuf], vertical: bool, dest: &Path) -> Result<()> {
         let im = decode_file(p)?;
         let (x, y) = if vertical { (0, offset) } else { (offset, 0) };
         if x + im.width() > w || y + im.height() > h {
-            return Err("Размеры файла изменились".into());
+            return Err("Image dimensions changed. Reopen the files and try again.".into());
         }
         image::imageops::replace(&mut out, &im, x.into(), y.into());
         offset += if vertical { im.height() } else { im.width() };
