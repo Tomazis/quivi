@@ -143,8 +143,7 @@ impl State {
         self.sources
             .iter()
             .find(|(rect, _, source)| {
-                rect.contains(pos)
-                    && (*source == DragSource::FileList || self.board || self.zoom <= 1. || ctrl)
+                rect.contains(pos) && (*source == DragSource::FileList || ctrl)
             })
             .map(|(_, i, _)| (pos, *i))
     }
@@ -636,10 +635,9 @@ impl eframe::App for Viewer {
                 ui.menu_button("Help", |ui| {
                     ui.label("Quivi · Image viewer");
                     ui.separator();
-                    ui.label("Drag an image or file name out to another app.");
+                    ui.label("Ctrl-drag an image or drag its name from Files.");
                     ui.label("Drop in Explorer to choose Copy or Move.");
-                    ui.label("Scroll to zoom. Drag a zoomed image to pan.");
-                    ui.label("Ctrl-drag to drag the file. Middle-drag always pans.");
+                    ui.label("Scroll to zoom. Drag anywhere in the viewer to pan.");
                     ui.label("Double-click to open. Use × to return.");
                 });
             });
@@ -714,11 +712,7 @@ impl eframe::App for Viewer {
                         ui.add(Label::new(name(&p)).truncate())
                             .on_hover_text(p.display().to_string());
                         if ui.available_width() > 230. {
-                            ui.weak(if !s.board && s.zoom > 1. {
-                                "Drag to pan    Ctrl-drag for file"
-                            } else {
-                                "Scroll to zoom    Middle-drag to pan"
-                            });
+                            ui.weak("Drag to pan    Ctrl-drag to move a file");
                         }
                     }
                 }
@@ -1016,7 +1010,7 @@ impl eframe::App for Viewer {
 #[cfg(test)]
 mod navigation {
     #[test]
-    fn zoomed_image_drag_pans_unless_ctrl_is_held() {
+    fn image_drag_pans_at_any_zoom_in_both_views() {
         let mut s = canvas();
         s.toggle_view();
         let image = pos2(300., 200.);
@@ -1033,15 +1027,19 @@ mod navigation {
                 DragSource::FileList,
             ),
         ];
-        assert!(s.file_drag_at(image, false).is_some());
-        s.zoom = 2.;
-        assert!(s.file_drag_at(image, false).is_none());
-        assert!(s.file_drag_at(image, true).is_some());
-        assert!(s.file_drag_at(row, false).is_some());
-        s.join = true;
-        assert!(s.file_drag_at(image, false).is_none());
-        s.board = true;
-        assert!(s.file_drag_at(image, false).is_some());
+        for board in [false, true] {
+            s.board = board;
+            for zoom in [0.5, 1., 2.] {
+                s.zoom = zoom;
+                for join in [false, true] {
+                    s.join = join;
+                    assert!(s.file_drag_at(image, false).is_none());
+                    assert!(s.file_drag_at(pos2(500., 500.), false).is_none());
+                    assert_eq!(s.file_drag_at(image, true), Some((image, 0)));
+                    assert_eq!(s.file_drag_at(row, false), Some((row, 0)));
+                }
+            }
+        }
     }
     #[test]
     fn status_file_sizes() {
