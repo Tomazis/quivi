@@ -525,6 +525,24 @@ impl eframe::App for Viewer {
         }
         TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                if let Some(p) = s.current() {
+                    ui.strong(format!("{} / {n}", s.index + 1));
+                    let dimensions = match cache.get(&p, s.board) {
+                        Some(Ok((_, size))) => format!("{} × {} px", size.x, size.y),
+                        Some(Err(_)) => "—".into(),
+                        None => "…".into(),
+                    };
+                    ui.label(dimensions).on_hover_text("Image width × height");
+                    ui.separator();
+                    ui.label(format!("{:.0}%", s.zoom * 100.));
+                    if s.message.is_empty() {
+                        ui.add(Label::new(name(&p)).truncate())
+                            .on_hover_text(p.display().to_string());
+                        if ui.available_width() > 230. {
+                            ui.weak("Scroll to zoom    Middle-drag to pan");
+                        }
+                    }
+                }
                 if !s.message.is_empty() {
                     if ui
                         .small_button("×")
@@ -533,16 +551,8 @@ impl eframe::App for Viewer {
                     {
                         s.message.clear()
                     }
-                    ui.label(&s.message);
-                } else if let Some(p) = s.current() {
-                    ui.strong(format!("{} / {n}", s.index + 1));
-                    ui.add(Label::new(name(&p)).truncate())
-                        .on_hover_text(p.display().to_string());
-                    ui.separator();
-                    ui.weak(format!(
-                        "{:.0}%    Scroll to zoom    Middle-drag to pan",
-                        s.zoom * 100.
-                    ));
+                    ui.add(Label::new(&s.message).truncate())
+                        .on_hover_text(&s.message);
                 }
             });
         });
