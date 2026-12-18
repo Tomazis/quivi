@@ -59,11 +59,11 @@ impl State {
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("sort")
                 .width((ui.available_width() - 40.).clamp(95., 230.))
-                .selected_text(self.sort.title())
+                .selected_text(local(self.sort.title()))
                 .show_ui(ui, |ui| {
                     for mode in [Sort::Name, Sort::Modified, Sort::Size] {
                         if ui
-                            .selectable_value(&mut self.sort, mode, mode.title())
+                            .selectable_value(&mut self.sort, mode, local(mode.title()))
                             .changed()
                         {
                             self.descending = mode != Sort::Name;
@@ -84,9 +84,9 @@ impl State {
             ));
             if arrow
                 .on_hover_text(if self.descending {
-                    "Descending · click to reverse"
+                    local("Descending · click to reverse")
                 } else {
-                    "Ascending · click to reverse"
+                    local("Ascending · click to reverse")
                 })
                 .clicked()
             {

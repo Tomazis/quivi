@@ -116,10 +116,20 @@ pub fn export(items: &[Piece], dest: &Path, parts: bool) -> Result<()> {
     Ok(())
 }
 impl LayoutEditor {
+    pub fn uses_directory(&self, path: &Path) -> bool {
+        self.items
+            .iter()
+            .chain(&self.incoming)
+            .any(|piece| piece.path.starts_with(path))
+    }
     pub fn relocate(&mut self, from: &Path, to: &Path) {
         for piece in &mut self.items {
-            if piece.path == from {
-                piece.path = to.to_owned()
+            if let Ok(relative) = piece.path.strip_prefix(from) {
+                piece.path = if relative.as_os_str().is_empty() {
+                    to.to_owned()
+                } else {
+                    to.join(relative)
+                }
             }
         }
     }
@@ -160,23 +170,25 @@ impl LayoutEditor {
     pub fn show(&mut self, ui: &mut Ui, cache: &mut Cache, busy: bool) -> Option<(PathBuf, bool)> {
         let mut save = None;
 
-        ui.label("Drag from Files or Ctrl-drag an image here. Drop beside an edge to snap.");
+        ui.label(local(
+            "Drag from Files or Ctrl-drag an image here. Drop beside an edge to snap.",
+        ));
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!self.items.is_empty(), Button::new("Split…"))
+                .add_enabled(!self.items.is_empty(), Button::new(local("Split…")))
                 .clicked()
             {
                 self.start_cut()
             }
             if ui
-                .add_enabled(!self.items.is_empty(), Button::new("Remove"))
+                .add_enabled(!self.items.is_empty(), Button::new(local("Remove")))
                 .clicked()
             {
                 self.items.remove(self.selected);
                 self.selected = self.selected.saturating_sub(1);
                 self.cut = false
             }
-            if ui.button("Clear").clicked() {
+            if ui.button(local("Clear")).clicked() {
                 self.items.clear();
                 self.selected = 0;
                 self.cut = false
@@ -184,26 +196,29 @@ impl LayoutEditor {
         });
         if self.cut && !self.items.is_empty() {
             ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.rows, false, "Left / right");
-                ui.selectable_value(&mut self.rows, true, "Top / bottom");
+                ui.selectable_value(&mut self.rows, false, local("Left / right"));
+                ui.selectable_value(&mut self.rows, true, local("Top / bottom"));
             });
             ui.add(Slider::new(&mut self.percent, 1..=99).suffix("%"));
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(self.offset() > 0., Button::new("Apply split"))
+                    .add_enabled(self.offset() > 0., Button::new(local("Apply split")))
                     .clicked()
                 {
                     self.split()
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(local("Cancel")).clicked() {
                     self.cut = false
                 }
             });
         }
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(!busy && !self.items.is_empty(), Button::new("Save layout…"))
-                .on_hover_text("Save as a new transparent PNG")
+                .add_enabled(
+                    !busy && !self.items.is_empty(),
+                    Button::new(local("Save layout…")),
+                )
+                .on_hover_text(local("Save as a new transparent PNG"))
                 .clicked()
             {
                 save = FileDialog::new()
@@ -216,8 +231,11 @@ impl LayoutEditor {
                     })
             }
             if ui
-                .add_enabled(!busy && !self.items.is_empty(), Button::new("Save pieces…"))
-                .on_hover_text("Save each piece as a separate PNG in a folder")
+                .add_enabled(
+                    !busy && !self.items.is_empty(),
+                    Button::new(local("Save pieces…")),
+                )
+                .on_hover_text(local("Save each piece as a separate PNG in a folder"))
                 .clicked()
             {
                 save = FileDialog::new().pick_folder().map(|folder| (folder, true))

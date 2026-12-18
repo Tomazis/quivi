@@ -5,7 +5,7 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 Icon "resources\quivi.ico"
 UninstallIcon "resources\quivi.ico"
-!define VERSION "0.1.0"
+!define VERSION "0.2.0"
 !define APP "QuiviRust.exe"
 !define PROGID "QuiviRust.Image"
 !ifdef TEST_INSTALL
@@ -22,7 +22,7 @@ UninstallIcon "resources\quivi.ico"
 !define CLASSES "${ROOT}\Classes"
 !define CAP "${ROOT}\QuiviRust\Capabilities"
 !define ARP "${ROOT}\Microsoft\Windows\CurrentVersion\Uninstall\QuiviRust"
-VIProductVersion "0.1.0.0"
+VIProductVersion "0.2.0.0"
 VIAddVersionKey "ProductName" "Quivi"
 VIAddVersionKey "FileDescription" "Quivi Setup"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -87,6 +87,7 @@ FunctionEnd
   !insertmacro ${action} ff
   !insertmacro ${action} farbfeld
   !insertmacro ${action} cbz
+  !insertmacro ${action} cbr
 !macroend
 
 !macro RefreshShell

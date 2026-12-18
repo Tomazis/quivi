@@ -1,12 +1,16 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const FIT: [&str; 5] = [
+pub const FIT: [&str; 9] = [
     "Fit window",
     "Fit width",
     "Fit height",
     "Zoom 100%",
     "Custom width",
+    "Fit window if larger",
+    "Fit width if larger",
+    "Fit height if larger",
+    "Custom width if larger",
 ];
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -39,6 +43,15 @@ pub struct Options {
     pub zoom_click: bool,
     pub cache: usize,
     pub hide_files: bool,
+    #[serde(default)]
+    pub shortcuts_version: u8,
+    pub automatic_updates: bool,
+    pub checked_at: u64,
+    pub move_to: Option<PathBuf>,
+    pub separate: bool,
+    pub theme: usize,
+    pub cursor_delay: u32,
+    pub toolbar: bool,
     pub spread: bool,
     pub half_width: bool,
 }
@@ -89,6 +102,14 @@ impl Default for Options {
             zoom_click: false,
             cache: 256,
             hide_files: false,
+            shortcuts_version: 1,
+            automatic_updates: false,
+            checked_at: 0,
+            move_to: None,
+            separate: false,
+            theme: 2,
+            cursor_delay: 0,
+            toolbar: true,
             spread: false,
             half_width: false,
         }
@@ -124,6 +145,9 @@ fn default_keys() -> BTreeMap<String, String> {
         ("Ctrl+End", "Open next sibling"),
         ("P", "Play / pause"),
         ("Ctrl+Delete", "Delete"),
+        ("Delete", "Delete"),
+        ("Ctrl+A", "Select all"),
+        ("Ctrl+Shift+N", "New folder"),
         ("Ctrl+N", "Move..."),
         ("Tab", "File list"),
     ]
@@ -163,6 +187,17 @@ pub fn load() -> Options {
         {
             options.fit = options.fit.min(FIT.len() - 1);
             options.cache = options.cache.clamp(1, 10000);
+            if options.shortcuts_version == 0 {
+                options.shortcuts_version = 1;
+                for key in ["Delete", "Ctrl+A", "Ctrl+Shift+N"] {
+                    if let Some(command) = default_keys().get(key) {
+                        options
+                            .keys
+                            .entry(key.into())
+                            .or_insert_with(|| command.clone());
+                    }
+                }
+            }
             options.portable = portable;
             return options;
         }
@@ -204,6 +239,13 @@ macro_rules! po {
         include_str!(concat!("../localization/", $code, "/LC_MESSAGES/quivi.po"))
     };
 }
+thread_local! {static LANGUAGE:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
+pub fn set_language(language: usize) {
+    LANGUAGE.set(language)
+}
+pub fn local(label: &str) -> String {
+    tr(LANGUAGE.get(), label)
+}
 pub fn tr(lang: usize, label: &str) -> String {
     use std::sync::OnceLock;
     static MAP: OnceLock<Vec<BTreeMap<String, String>>> = OnceLock::new();
@@ -220,7 +262,8 @@ pub fn tr(lang: usize, label: &str) -> String {
             po!("es_MX"),
         ]
         .iter()
-        .map(|src| {
+        .enumerate()
+        .map(|(index, src)| {
             let mut map = BTreeMap::new();
             let mut key = String::new();
             for line in src.lines() {
@@ -231,6 +274,13 @@ pub fn tr(lang: usize, label: &str) -> String {
                     let translation = text.trim_matches('"').replace('&', "");
                     if !key.is_empty() && !translation.is_empty() {
                         map.insert(key.clone(), translation);
+                    }
+                }
+            }
+            if index == 3 {
+                for line in include_str!("../localization/ru_RU/viewer.txt").lines() {
+                    if let Some((key, value)) = line.split_once('=') {
+                        map.insert(key.into(), value.into());
                     }
                 }
             }
@@ -248,7 +298,7 @@ pub fn tr(lang: usize, label: &str) -> String {
     };
     tables
         .get(lang - 1)
-        .and_then(|table| table.get(key))
+        .and_then(|table| table.get(label).or_else(|| table.get(key)))
         .cloned()
         .unwrap_or_else(|| label.into())
 }
@@ -373,7 +423,7 @@ fn settings_tab(
                             ui.selectable_value(&mut options.fit, index, translate(label));
                         }
                     });
-                if options.fit == 4 {
+                if matches!(options.fit, 4 | 8) {
                     ui.add(
                         DragValue::new(&mut options.width)
                             .range(1..=50000)
@@ -397,7 +447,29 @@ fn settings_tab(
                 }
             });
             ui.separator();
+            let themes = ["System", "Light", "Dark"];
+            ComboBox::from_label(translate("Theme"))
+                .selected_text(translate(themes[options.theme.min(2)]))
+                .show_ui(ui, |ui| {
+                    for (index, title) in themes.iter().enumerate() {
+                        ui.selectable_value(&mut options.theme, index, translate(title));
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.label(translate("Hide cursor after"));
+                ui.add(
+                    DragValue::new(&mut options.cursor_delay)
+                        .range(0..=120)
+                        .suffix(" s"),
+                );
+                if options.cursor_delay == 0 {
+                    ui.weak(translate("Off"));
+                }
+            });
             for (flag, label) in [
+                (&mut options.toolbar, "Canvas toolbar"),
+                (&mut options.automatic_updates, "Check for updates daily"),
+                (&mut options.separate, "Separate favorites and placeholders"),
                 (&mut options.thumbnails, "Thumbnails"),
                 (&mut options.hidden, "Hidden files"),
                 (&mut options.autoplay, "Play animated images automatically"),
@@ -429,18 +501,28 @@ fn settings_tab(
                 ui.checkbox(flag, translate(label));
             }
             ui.separator();
-            ui.strong("Double-click an open image to");
-            ui.radio_value(&mut options.zoom_click, false, "Return to canvas");
-            ui.radio_value(&mut options.zoom_click, true, "Toggle between 2× and fit");
+            ui.strong(local("Double-click an open image to"));
+            ui.radio_value(
+                &mut options.zoom_click,
+                false,
+                translate("Return to canvas"),
+            );
+            ui.radio_value(
+                &mut options.zoom_click,
+                true,
+                translate("Toggle between 2× and fit"),
+            );
             ui.horizontal(|ui| {
-                ui.strong("Canvas cache");
+                ui.strong(local("Canvas cache"));
                 ui.add(
                     DragValue::new(&mut options.cache)
                         .range(1..=10000)
                         .suffix(" images"),
                 );
             });
-            ui.weak("Visible images stay loaded. Texture budget: 512 MiB.");
+            ui.weak(local(
+                "Visible images stay loaded. Texture budget: 512 MiB.",
+            ));
         }
         1 => {
             if (*command_name).is_empty() {
@@ -451,7 +533,10 @@ fn settings_tab(
                 .id_salt("commands")
                 .max_height(190.)
                 .show(ui, |ui| {
-                    for &(group, commands) in crate::commands::MENU {
+                    for &(group, commands) in crate::commands::MENU
+                        .iter()
+                        .chain([("Navigation", reading::PAN), ("Fit", &FIT[4..])].iter())
+                    {
                         for &command in commands.iter().filter(|command| !command.is_empty()) {
                             if ui
                                 .selectable_value(
@@ -485,7 +570,7 @@ fn settings_tab(
             }
             if ui
                 .button(if *capture {
-                    "Press a key…".into()
+                    translate("Press a key…")
                 } else {
                     translate("New shortcut")
                 })
@@ -516,7 +601,7 @@ fn settings_tab(
                     *capture = false;
                 }
             }
-            ui.weak("Assigning a shortcut replaces its previous action. Ctrl+C and Ctrl+V are reserved.");
+            ui.weak(local("Assigning a shortcut replaces its previous action. Ctrl+C and Ctrl+V are reserved."));
             if ui.button(translate("Reset all to defaults")).clicked() {
                 options.keys = default_keys()
             }
@@ -535,35 +620,29 @@ fn settings_tab(
                 ComboBox::from_label(translate(label))
                     .selected_text(translate(&options.mouse[index]))
                     .show_ui(ui, |ui| {
-                        for &action in [
-                            "None",
-                            "Context menu",
-                            "Next image",
-                            "Previous image",
-                            "Canvas",
-                            "Full screen",
-                            "Zoom in",
-                            "Zoom out",
-                            "Reset zoom and position",
-                            "Play / pause",
-                            "Metadata",
-                            "Open parent",
-                            "Open next sibling",
-                            "Open previous sibling",
-                        ]
-                        .iter()
+                        for action in ["None"]
+                            .into_iter()
+                            .chain(reading::PAN.iter().copied())
+                            .chain(
+                                crate::commands::MENU
+                                    .iter()
+                                    .flat_map(|(_, actions)| actions.iter().copied()),
+                            )
+                            .chain(FIT[4..].iter().copied())
+                            .filter(|action| !action.is_empty())
                         {
-                            if action != "Context menu" || index == 2 {
-                                ui.selectable_value(
-                                    &mut options.mouse[index],
-                                    action.into(),
-                                    translate(action),
-                                );
-                            }
+                            ui.selectable_value(
+                                &mut options.mouse[index],
+                                action.into(),
+                                translate(action),
+                            );
                         }
                     });
             }
-            ui.checkbox(&mut options.left_pan, "Pan with the left mouse button");
+            ui.checkbox(
+                &mut options.left_pan,
+                translate("Pan with the left mouse button"),
+            );
             ui.horizontal(|ui| {
                 ui.label(translate("Threshold:"));
                 ui.add(
@@ -572,13 +651,29 @@ fn settings_tab(
                         .suffix(" px"),
                 );
             });
-            ui.weak("Ctrl-drag an image to transfer the file. Middle-drag always pans.");
+            ui.weak(local(
+                "Ctrl-drag an image to transfer the file. Middle-drag always pans.",
+            ));
         }
         _ => {
             for (index, label) in LANG.iter().enumerate() {
                 ui.radio_value(&mut options.language, index, *label);
             }
-            ui.weak("Quivi translations cover classic commands. Untranslated labels use English.");
+            ui.weak(local(
+                "Quivi translations cover classic commands. Untranslated labels use English.",
+            ));
         }
     }
+}
+
+#[test]
+fn russian_commands() {
+    let labels: Vec<_> = crate::commands::MENU
+        .iter()
+        .flat_map(|(group, entries)| std::iter::once(*group).chain(entries.iter().copied()))
+        .chain(FIT)
+        .chain(reading::PAN.iter().copied())
+        .filter(|label| !label.is_empty() && tr(4, label) == *label)
+        .collect();
+    assert!(labels.is_empty(), "Missing Russian labels: {labels:?}");
 }

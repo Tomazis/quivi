@@ -49,6 +49,13 @@ impl State {
         let missing = focus.as_ref().is_some_and(|path| !paths.contains(path));
         self.files = paths;
         self.load_dirs();
+        self.manager
+            .selection
+            .paths
+            .retain(|path| self.dirs.contains(path) || self.files.contains(path));
+        if missing {
+            self.clear_selection();
+        }
         self.player = Default::default();
         self.refresh_textures = true;
         self.loaded = None;
@@ -71,7 +78,9 @@ impl State {
         let now = ctx.input(|input| input.time);
         if now >= self.check_at {
             self.check_at = now + 0.8;
-            if self.current().map_or(true, |path| !path.is_file()) {
+            if self.archive.as_ref().is_some_and(|path| !path.is_file()) {
+                self.parent()
+            } else if self.current().map_or(true, |path| !path.is_file()) {
                 self.rescan()
             }
         }
@@ -84,19 +93,24 @@ impl State {
         let mut choice = None;
         let response = Modal::new(Id::new("folder drop")).show(ctx, |ui| {
             ui.set_max_width(430.);
-            ui.heading("Copy or move image?");
+            ui.heading(local("Copy or move image?"));
             ui.label(source.display().to_string());
-            ui.strong("Destination");
+            ui.strong(local("Destination"));
             ui.label(dir.display().to_string());
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                if ui.button("Copy").clicked() {
+                if ui.button(local("Copy")).clicked() {
                     choice = Some(false)
                 }
-                if ui.button("Move").clicked() {
+                if !self
+                    .archives
+                    .iter()
+                    .any(|directory| source.starts_with(directory.path()))
+                    && ui.button(local("Move")).clicked()
+                {
                     choice = Some(true)
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(local("Cancel")).clicked() {
                     self.pending = None
                 }
             });

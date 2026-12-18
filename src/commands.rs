@@ -9,7 +9,12 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Paste image",
             "Copy file path",
             "Delete",
+            "Delete image",
+            "Delete archive",
             "Move...",
+            "Move archive...",
+            "Move archive to last folder",
+            "Move to last folder",
             "",
             "Options...",
             "Quit",
@@ -23,6 +28,8 @@ pub const MENU: &[(&str, &[&str])] = &[
             "First image",
             "Last image",
             "",
+            "New folder",
+            "Select all",
             "Open selected directory",
             "Open parent",
             "Open next sibling",
@@ -52,6 +59,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Thumbnails",
             "Hidden files",
             "Canvas",
+            "Canvas toolbar",
             "Metadata",
             "Combine & split",
         ],
@@ -79,6 +87,7 @@ pub const MENU: &[(&str, &[&str])] = &[
         "Help",
         &[
             "Keyboard & mouse",
+            "Check for updates",
             "Help (online)...",
             "Feedback / Support (online)...",
             "About...",
@@ -116,7 +125,7 @@ impl State {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
     }
     pub fn command(&mut self, cmd: &str, ctx: &Context) {
-        let current = self.current();
+        let current = self.current().filter(|_| !self.waiting);
         match cmd {
             "Open files..." => self.open(FileDialog::new().pick_files().unwrap_or_default()),
             "Open folder..." => {
@@ -145,20 +154,41 @@ impl State {
                     ctx.copy_text(path.display().to_string())
                 }
             }
-            "Move..." => {
-                if let Some(path) = current {
-                    if let Some(dir) = FileDialog::new().pick_folder() {
-                        self.pending = Some((path, dir))
-                    }
-                }
+            "New folder" if self.folder.is_some() && self.archive.is_none() => {
+                self.manager.error.clear();
+                self.manager.folder_name = Some(String::new())
             }
-            "Delete" | "Set as wallpaper..." => {
+            "Select all" => {
+                self.manager.selection.paths =
+                    self.dirs.iter().chain(&self.files).cloned().collect();
+                self.manager.selection.active = true;
+                self.manager.selection.anchor = self.dirs.first().or(self.files.first()).cloned();
+            }
+            "Delete" => self.request_removal(self.selected_paths()),
+            "Delete image" => self.request_removal(current.into_iter().collect()),
+            "Delete archive" => self.request_removal(self.archive.clone().into_iter().collect()),
+            "Move archive..." | "Move archive to last folder" => self.request_move(
+                self.archive.clone().into_iter().collect(),
+                cmd.ends_with("last folder"),
+            ),
+            "Move..." | "Move to last folder" if self.archive.is_none() => {
+                self.request_move(self.selected_paths(), cmd == "Move to last folder")
+            }
+            "Set as wallpaper..." => {
                 if let Some(path) = current {
-                    self.confirm_file = Some((path, cmd == "Delete"))
+                    self.wallpaper = Some(wallpaper::Wallpaper::new(path))
                 }
             }
             "Refresh" => {
-                self.rescan();
+                if let Some(archive) = self.archive.clone() {
+                    let page = self
+                        .current()
+                        .map(|path| self.persisted_path(&path))
+                        .unwrap_or(archive);
+                    self.open(vec![page]);
+                } else {
+                    self.rescan();
+                }
                 self.player = Default::default()
             }
             "Full screen" => self.toggle_full(ctx),
@@ -178,6 +208,14 @@ impl State {
             }
             "Metadata" => self.info = !self.info,
             "Combine & split" => self.join = !self.join,
+            "Canvas toolbar" => self.opts.toolbar = !self.opts.toolbar,
+            "Context menu" => {
+                self.reading.context = Some(
+                    ctx.pointer_hover_pos()
+                        .unwrap_or(ctx.screen_rect().center()),
+                )
+            }
+            label if crate::reading::PAN.contains(&label) => self.move_page(label),
             "Zoom in" | "Zoom out" => {
                 let previous_zoom = self.zoom;
                 self.zoom = (previous_zoom * if cmd == "Zoom in" { 1.25 } else { 0.8 })
@@ -188,7 +226,7 @@ impl State {
                 self.fit = self.opts.initial_fit();
                 self.reset()
             }
-            "Fit window" | "Fit width" | "Fit height" | "Zoom 100%" => {
+            label if options::FIT.contains(&label) => {
                 if self.board {
                     self.toggle_view()
                 }
@@ -249,17 +287,20 @@ impl State {
                 }
             }
             "Add to favorites" => {
-                if let Some(path) = self.folder.clone().or(current) {
+                if let Some(path) = self.location().cloned().or(current) {
                     if !self.opts.favorites.contains(&path) {
                         self.opts.favorites.push(path)
                     }
                 }
             }
-            "Remove from favorites" => self.opts.favorites.retain(|path| {
-                Some(path) != self.folder.as_ref() && Some(path) != current.as_ref()
-            }),
+            "Remove from favorites" => {
+                let location = self.location().cloned();
+                self.opts.favorites.retain(|path| {
+                    Some(path) != location.as_ref() && Some(path) != current.as_ref()
+                })
+            }
             "Add placeholder" => {
-                if let Some(path) = current {
+                if let Some(path) = current.map(|path| self.persisted_path(&path)) {
                     if self.opts.single {
                         self.opts.marks.clear()
                     }
@@ -268,7 +309,7 @@ impl State {
                 }
             }
             "Remove placeholder" => {
-                if let Some(path) = current {
+                if let Some(path) = current.map(|path| self.persisted_path(&path)) {
                     self.opts.marks.retain(|old| old.parent() != path.parent())
                 }
             }
@@ -277,6 +318,7 @@ impl State {
                     self.open(vec![path])
                 }
             }
+            "Check for updates" => self.updates.check(ctx, true),
             "About..." => self.about = true,
             "Keyboard & mouse" => self.guide = true,
             "Help (online)..." => ctx.open_url(OpenUrl::new_tab(
@@ -311,6 +353,7 @@ impl State {
                                 "Show spread" => self.opts.spread,
                                 "Fit half of wide pages" => self.opts.half_width,
                                 "Canvas" => self.board,
+                                "Canvas toolbar" => self.opts.toolbar,
                                 "Metadata" => self.info,
                                 "Combine & split" => self.join,
                                 "Play / pause" => self.player.available() && !self.player.paused,
@@ -327,16 +370,40 @@ impl State {
                             let enabled = match label {
                                 "Play / pause" => self.player.available(),
                                 "Open selected directory" => self.selected_dir.is_some(),
-                                "Delete"
-                                | "Move..."
-                                | "Set as wallpaper..."
+                                "Delete" => self.archive.is_none() && self.has_selection(),
+                                "Delete image" => {
+                                    self.archive.is_none()
+                                        && !self.waiting
+                                        && !self.files.is_empty()
+                                }
+                                "Delete archive" | "Move archive..." => self.archive.is_some(),
+                                "New folder" => self.folder.is_some() && self.archive.is_none(),
+                                "Move to last folder" => {
+                                    self.archive.is_none()
+                                        && self.has_selection()
+                                        && self
+                                            .opts
+                                            .move_to
+                                            .as_ref()
+                                            .is_some_and(|path| path.is_dir())
+                                }
+                                "Move archive to last folder" => {
+                                    self.archive.is_some()
+                                        && self
+                                            .opts
+                                            .move_to
+                                            .as_ref()
+                                            .is_some_and(|path| path.is_dir())
+                                }
+                                "Move..." => self.archive.is_none() && self.has_selection(),
+                                "Set as wallpaper..."
                                 | "Copy image"
                                 | "Copy file path"
                                 | "Find similar"
                                 | "Find duplicates"
                                 | "Add placeholder"
                                 | "Split image..."
-                                | "Add image to layout" => !self.files.is_empty(),
+                                | "Add image to layout" => !self.waiting && !self.files.is_empty(),
                                 _ => true,
                             };
                             let caption = if label == "Options..." && self.opts.language == 0 {
@@ -372,35 +439,40 @@ impl State {
                                     continue;
                                 }
                                 ui.separator();
-                                ui.strong(self.tr(if marks {
-                                    "Placeholders"
+                                let heading =
+                                    self.tr(if marks { "Placeholders" } else { "Favorites" });
+                                let mut entries = |ui: &mut Ui| {
+                                    ScrollArea::vertical().id_salt(marks).max_height(190.).show(
+                                        ui,
+                                        |ui| {
+                                            for (idx, path) in list.iter().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    if ui
+                                                        .small_button("×")
+                                                        .on_hover_text(local("Remove saved entry"))
+                                                        .clicked()
+                                                    {
+                                                        forget = Some((marks, idx))
+                                                    }
+                                                    if ui
+                                                        .button(name(path))
+                                                        .on_hover_text(path.display().to_string())
+                                                        .clicked()
+                                                    {
+                                                        open = Some(path.clone());
+                                                        ui.close_menu()
+                                                    }
+                                                });
+                                            }
+                                        },
+                                    );
+                                };
+                                if self.opts.separate {
+                                    ui.menu_button(heading, entries);
                                 } else {
-                                    "Favorites"
-                                }));
-                                ScrollArea::vertical().id_salt(marks).max_height(190.).show(
-                                    ui,
-                                    |ui| {
-                                        for (idx, path) in list.iter().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text("Remove saved entry")
-                                                    .clicked()
-                                                {
-                                                    forget = Some((marks, idx))
-                                                }
-                                                if ui
-                                                    .button(name(path))
-                                                    .on_hover_text(path.display().to_string())
-                                                    .clicked()
-                                                {
-                                                    open = Some(path.clone());
-                                                    ui.close_menu()
-                                                }
-                                            });
-                                        }
-                                    },
-                                );
+                                    ui.strong(heading);
+                                    entries(ui);
+                                }
                             }
                         }
                     });
@@ -415,7 +487,11 @@ impl State {
             }
         }
         if let Some(path) = open {
-            if path.exists() {
+            if path.exists()
+                || path
+                    .parent()
+                    .is_some_and(|parent| parent.is_file() && archives::supported_archive(parent))
+            {
                 self.open(vec![path])
             } else {
                 self.message = "Saved location no longer exists.".into()
@@ -426,7 +502,7 @@ impl State {
         }
     }
     pub fn help_windows(&mut self, ctx: &Context) {
-        Window::new("About Quivi")
+        Window::new(local("About Quivi"))
             .open(&mut self.about)
             .collapsible(false)
             .show(ctx, |ui| {
@@ -438,95 +514,14 @@ impl State {
                     "https://github.com/Tomazis/quivi/tree/rust-viewer",
                 );
             });
-        Window::new("Keyboard & mouse").open(&mut self.guide).show(ctx,|ui|{
-ui.label("Double-click a folder to enter it. Click the up arrow to go up.");
-ui.label("Scroll to zoom. Drag to pan. Ctrl-drag an image or drag its file name to transfer it.");
-ui.label("Double-click a canvas image to open it. Click × to return.");
-ui.label("Use View for thumbnails, hidden files, animation and two-page spreads.");
-ui.label("Combine & split accepts images from Files and Canvas.");
+        Window::new(local("Keyboard & mouse")).open(&mut self.guide).show(ctx,|ui|{
+ui.label(local("Double-click a folder to enter it. Click the up arrow to go up."));
+ui.label(local("Scroll to zoom. Drag to pan. Ctrl-drag an image or drag its file name to transfer it."));
+ui.label(local("Double-click a canvas image to open it. Click × to return."));
+ui.label(local("Use View for thumbnails, hidden files, animation and two-page spreads."));
+ui.label(local("Combine & split accepts images from Files and Canvas."));
 ui.separator();
-ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(shortcut,command)in &self.opts.keys{ui.label(format!("{shortcut}    {command}"));}});
+ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(shortcut,command)in &self.opts.keys{ui.label(format!("{shortcut}    {}",local(command)));}});
 });
-        if let Some((path, delete)) = self.confirm_file.clone() {
-            let mut accept = false;
-            let response = Modal::new(Id::new("confirm-file")).show(ctx, |ui| {
-                ui.set_max_width(450.);
-                ui.heading(if delete {
-                    "Delete this image?"
-                } else {
-                    "Set this image as your desktop wallpaper?"
-                });
-                ui.label(path.display().to_string());
-                if delete {
-                    ui.label(
-                        "Windows may permanently delete files on drives without a Recycle Bin.",
-                    );
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_file = None
-                    }
-                    accept = ui
-                        .button(if delete { "Delete" } else { "Set wallpaper" })
-                        .clicked();
-                });
-            });
-            if response.should_close() {
-                self.confirm_file = None
-            }
-            if accept {
-                self.confirm_file = None;
-                match shell_action(&path, delete) {
-                    Ok(()) => {
-                        if delete {
-                            self.rescan()
-                        }
-                    }
-                    Err(error) => self.message = error.to_string(),
-                }
-            }
-        }
     }
-}
-fn shell_action(path: &Path, delete: bool) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        core::PCWSTR,
-        Win32::UI::{Shell::*, WindowsAndMessaging::*},
-    };
-    if !path.is_file() {
-        return Err("Image no longer exists.".into());
-    }
-    if delete {
-        let wide = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0, 0])
-            .collect::<Vec<_>>();
-        let mut op = SHFILEOPSTRUCTW {
-            wFunc: FO_DELETE,
-            pFrom: PCWSTR(wide.as_ptr()),
-            fFlags: FOF_ALLOWUNDO.0 as _,
-            ..Default::default()
-        };
-        if unsafe { SHFileOperationW(&mut op) } != 0 {
-            return Err("Windows could not delete this image.".into());
-        }
-    } else {
-        let out = preference()
-            .ok_or("Missing preferences directory")?
-            .with_file_name("wallpaper.bmp");
-        std::fs::create_dir_all(out.parent().unwrap())?;
-        decode_file(path)?.into_rgb8().save(&out)?;
-        let mut wide = out.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-        unsafe {
-            SystemParametersInfoW(
-                SPI_SETDESKWALLPAPER,
-                0,
-                Some(wide.as_mut_ptr().cast()),
-                SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-            )?
-        }
-    }
-    Ok(())
 }

@@ -1,10 +1,17 @@
 #![windows_subsystem = "windows"]
+mod archives;
 mod browser;
+mod canvas_tools;
 mod commands;
 mod files;
 mod icons;
 mod images;
+mod management;
+mod reading;
+mod updates;
+mod wallpaper;
 use icons::Icon;
+use options::local;
 mod layout;
 mod library;
 mod native_drag;
@@ -70,18 +77,22 @@ struct Viewer {
 }
 #[derive(Default)]
 struct State {
+    reading: reading::Reading,
     opts: options::Options,
     saved: options::Options,
     dialog: options::Dialog,
     dirs: Vec<PathBuf>,
     selected_dir: Option<PathBuf>,
+    archive: Option<PathBuf>,
+    manager: management::Manager,
     waiting: bool,
     rotation: usize,
     fit: usize,
     player: playback::Player,
     about: bool,
     guide: bool,
-    confirm_file: Option<(PathBuf, bool)>,
+    wallpaper: Option<wallpaper::Wallpaper>,
+    updates: updates::Updates,
     files: Vec<PathBuf>,
     folder: Option<PathBuf>,
     hide_files: bool,
@@ -115,14 +126,18 @@ struct State {
     notice_until: Option<f64>,
     saving: Option<mpsc::Receiver<String>>,
     archives: Vec<tempfile::TempDir>,
+    loading: Option<archives::Job>,
     full: bool,
 }
 fn panel_title(ui: &mut Ui, title: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.strong(title);
+        ui.strong(local(title));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            close = ui.small_button("×").on_hover_text("Close panel").clicked()
+            close = ui
+                .small_button("×")
+                .on_hover_text(local("Close panel"))
+                .clicked()
         });
     });
     close
@@ -207,6 +222,8 @@ impl State {
         }
     }
     fn reset(&mut self) {
+        self.reading.start = true;
+        self.reading.edge_steps = 0;
         self.zoom = 1.;
         self.pan = Vec2::ZERO;
         self.center_board()
@@ -226,6 +243,7 @@ impl State {
         self.files.get(self.index).cloned()
     }
     fn select(&mut self, index: usize) {
+        self.clear_selection();
         self.waiting = false;
         self.rotation = 0;
         self.fit = self.opts.initial_fit();
@@ -250,26 +268,28 @@ impl State {
             }
         }
         let mut first = paths[0].clone();
-        if matches!(
-            first
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_lowercase()
-                .as_str(),
-            "zip" | "cbz"
-        ) {
-            match extract(&first) {
-                Ok(dir) => {
-                    first = dir.path().to_owned();
-                    self.archives.push(dir)
-                }
-                Err(error) => {
-                    self.message = error.to_string();
-                    return;
-                }
-            }
+        self.loading = None;
+        let mut page = None;
+        if let Some(parent) = first
+            .parent()
+            .filter(|parent| archives::supported_archive(parent) && parent.is_file())
+        {
+            page = first.file_name().map(|name| name.to_owned());
+            first = parent.to_owned();
         }
+        if archives::supported_archive(&first) && first.is_file() {
+            self.loading = Some(archives::Job::start(first, page));
+            return;
+        }
+        self.open_entries(paths, first, None, None)
+    }
+    fn open_entries(
+        &mut self,
+        mut paths: Vec<PathBuf>,
+        mut first: PathBuf,
+        archive: Option<PathBuf>,
+        page: Option<std::ffi::OsString>,
+    ) {
         let mut folder = None;
         let opening_dir = first.is_dir();
         if paths.len() == 1 {
@@ -299,24 +319,31 @@ impl State {
         }
         self.camera = None;
         self.reveal = true;
+        self.clear_selection();
+        self.archive = archive;
         self.folder = folder;
         self.files = paths;
         self.load_dirs();
         self.rotation = 0;
         self.fit = self.opts.initial_fit();
-        if opening_dir && self.opts.jump {
+        if let Some(filename) = page {
+            let target = first.join(filename);
+            if self.files.contains(&target) {
+                first = target
+            }
+        } else if opening_dir && self.opts.jump {
             if let Some(mark) = self
-                .opts
-                .marks
+                .files
                 .iter()
-                .find(|path| self.files.contains(path))
+                .find(|path| self.opts.marks.contains(&self.persisted_path(path)))
             {
                 first = mark.clone()
             }
         }
         self.waiting = opening_dir && !self.opts.auto_open && first.is_dir();
         if self.opts.consume {
-            self.opts.marks.retain(|mark| mark != &first)
+            let key = self.persisted_path(&first);
+            self.opts.marks.retain(|mark| mark != &key)
         }
         self.search = search::Search::default();
         self.reorder(Some(first));
@@ -335,7 +362,7 @@ impl State {
         }
     }
     fn details(&mut self, ui: &mut Ui) {
-        if panel_title(ui, "Metadata") {
+        if panel_title(ui, &local("Metadata")) {
             self.info = false
         }
         let Some(path) = self.current() else { return };
@@ -348,11 +375,11 @@ impl State {
         ui.weak(&self.meta.dimensions);
         ui.horizontal_wrapped(|panel| {
             for (index, label) in ["Summary", "Raw data", "Nodes"].iter().enumerate() {
-                panel.selectable_value(&mut self.tab, index, *label);
+                panel.selectable_value(&mut self.tab, index, local(label));
             }
         });
         let metadata = &self.meta;
-        if !metadata.workflow.is_empty() && ui.button("Save workflow…").clicked() {
+        if !metadata.workflow.is_empty() && ui.button(local("Save workflow…")).clicked() {
             if let Some(destination) = FileDialog::new().set_file_name("workflow.json").save_file()
             {
                 if let Err(error) = std::fs::write(destination, &metadata.workflow) {
@@ -375,8 +402,8 @@ impl State {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.strong(title);
-                    if ui.small_button("Copy").clicked() {
+                    ui.strong(local(title));
+                    if ui.small_button(local("Copy")).clicked() {
                         ui.ctx().copy_text(value.clone())
                     }
                 });
@@ -387,7 +414,11 @@ impl State {
     fn montage(&mut self, ui: &mut Ui, cache: &mut Cache) {
         if panel_title(
             ui,
-            &format!("Combine & split  ·  {}", self.editor.items.len()),
+            &format!(
+                "{}  ·  {}",
+                local("Combine & split"),
+                self.editor.items.len()
+            ),
         ) {
             self.join = false
         }
@@ -412,9 +443,17 @@ impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let state = &mut self.state;
         let cache = &mut self.cache;
+        options::set_language(state.opts.language);
+        state.appearance(ctx);
         cache.begin();
+        state.archive_progress(ctx);
         state.watch(ctx);
-        if state.pending.is_none() && !state.settings && state.confirm_file.is_none() {
+        if state.loading.is_none()
+            && !state.manager.modal()
+            && state.pending.is_none()
+            && !state.settings
+            && state.wallpaper.is_none()
+        {
             let events = ctx.input(|input| input.events.clone());
             for event in events {
                 match event {
@@ -506,11 +545,13 @@ impl eframe::App for Viewer {
                 .filter_map(|file| file.path.clone())
                 .collect()
         }));
-        let shortcuts = state.pending.is_none()
-            && state.confirm_file.is_none()
+        let shortcuts = state.loading.is_none()
+            && !state.manager.modal()
+            && state.pending.is_none()
+            && state.wallpaper.is_none()
             && !state.settings
             && !ctx.wants_keyboard_input();
-        let mut copy = shortcuts
+        let copy = shortcuts
             && ctx.input(|input| {
                 input
                     .events
@@ -542,7 +583,13 @@ impl eframe::App for Viewer {
                     .collect::<Vec<_>>()
             });
             for shortcut in keys {
-                if shortcut == "Escape" {
+                if shortcut == "Escape" && state.updates.open {
+                    state.updates.open = false;
+                } else if shortcut == "Escape" && state.reading.context.is_some() {
+                    state.reading.context = None;
+                } else if shortcut == "Escape" && state.manager.selection.active {
+                    state.clear_selection()
+                } else if shortcut == "Escape" {
                     if state.guide || state.about {
                         state.guide = false;
                         state.about = false
@@ -558,6 +605,14 @@ impl eframe::App for Viewer {
                     }
                 } else if let Some(cmd) = state.opts.keys.get(&shortcut).cloned() {
                     state.command(&cmd, ctx)
+                } else if !state.hide_files
+                    && matches!(
+                        shortcut.as_str(),
+                        "Shift+Down" | "Shift+Up" | "Ctrl+Shift+Down" | "Ctrl+Shift+Up"
+                    )
+                {
+                    state
+                        .extend_selection(shortcut.ends_with("Down"), shortcut.starts_with("Ctrl"));
                 }
             }
         } else if state.settings && ctx.input(|input| input.key_pressed(Key::Escape)) {
@@ -592,7 +647,8 @@ impl eframe::App for Viewer {
                                 None => "…".into(),
                             },
                         };
-                        ui.label(dimensions).on_hover_text("Image width × height");
+                        ui.label(dimensions)
+                            .on_hover_text(local("Image width × height"));
                         if state.file_size.as_ref().map(|(index, _)| *index) != Some(state.index) {
                             let size = path
                                 .metadata()
@@ -601,7 +657,7 @@ impl eframe::App for Viewer {
                             state.file_size = Some((state.index, size));
                         }
                         if let Some((_, size)) = &state.file_size {
-                            ui.label(size).on_hover_text("File size");
+                            ui.label(size).on_hover_text(local("File size"));
                         }
                         ui.separator();
                         ui.label(format!("{:.0}%", state.zoom * 100.));
@@ -609,14 +665,14 @@ impl eframe::App for Viewer {
                             ui.add(Label::new(name(&path)).truncate())
                                 .on_hover_text(path.display().to_string());
                             if ui.available_width() > 230. {
-                                ui.weak("Drag to pan    Ctrl-drag to move a file");
+                                ui.weak(local("Drag to pan    Ctrl-drag to move a file"));
                             }
                         }
                     }
                     if !state.message.is_empty() {
                         if ui
                             .small_button("×")
-                            .on_hover_text("Dismiss message")
+                            .on_hover_text(local("Dismiss message"))
                             .clicked()
                         {
                             state.message.clear()
@@ -629,6 +685,8 @@ impl eframe::App for Viewer {
         }
         state.options_dialog(ctx);
         state.help_windows(ctx);
+        state.updates.show(ctx, &mut state.opts);
+        state.wallpaper_dialog(ctx, cache);
         if !state.hide_files {
             SidePanel::left("files")
                 .default_width(216.)
@@ -661,32 +719,56 @@ impl eframe::App for Viewer {
                 state.opts.background[2],
             )
         } else {
-            Color32::from_rgb(17, 19, 23)
+            if ctx.style().visuals.dark_mode {
+                Color32::from_rgb(17, 19, 23)
+            } else {
+                Color32::from_gray(237)
+            }
         };
         CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
             .show(ctx, |ui| {
                 let view = ui.max_rect();
                 let response = ui.allocate_rect(view, Sense::click_and_drag());
+                state.reading.viewport = view.size();
+                if let Some(action) = canvas_tools::toolbar(ctx, view, state) {
+                    mouse_command = Some(action)
+                }
+                state.idle_pointer(ctx, response.hovered());
                 let paint = ui.painter();
                 if file_count == 0 || state.waiting {
                     paint.text(
                         view.center(),
                         Align2::CENTER_CENTER,
                         if state.waiting {
-                            "Select an image in Files"
+                            local("Select an image in Files")
                         } else {
-                            "Drop images, a folder or a ZIP archive here"
+                            local("Drop images, a folder or a ZIP archive here")
                         },
                         FontId::proportional(22.),
                         Color32::LIGHT_GRAY,
                     );
                     return;
                 }
-                if (response.dragged_by(PointerButton::Middle)
-                    || (state.opts.left_pan
-                        && response.dragged_by(PointerButton::Primary)
-                        && state.drag_origin.is_none()))
+                if !response.dragged() {
+                    state.reading.panning = false
+                }
+                if !state.reading.panning && response.dragged() {
+                    state.reading.panning = ctx.input(|input| {
+                        input
+                            .pointer
+                            .press_origin()
+                            .zip(input.pointer.interact_pos())
+                            .is_some_and(|(start, position)| {
+                                start.distance(position) >= state.opts.threshold
+                            })
+                    });
+                }
+                if state.reading.panning
+                    && (response.dragged_by(PointerButton::Middle)
+                        || (state.opts.left_pan
+                            && response.dragged_by(PointerButton::Primary)
+                            && state.drag_origin.is_none()))
                     && state.editor.incoming.is_none()
                 {
                     if state.board {
@@ -696,12 +778,19 @@ impl eframe::App for Viewer {
                     state.pan += response.drag_delta()
                 }
                 let mut page_scroll = 0.;
+                let mut horizontal = 0.;
+                let mut wheel = 0.;
                 if let Some(mouse) = response.hover_pos() {
                     let old = state.zoom;
                     let factor = ui.input(|input| {
                         if input.modifiers.ctrl {
                             input.zoom_delta()
+                        } else if !state.board && input.modifiers.shift {
+                            horizontal = input.smooth_scroll_delta.x + input.smooth_scroll_delta.y;
+                            1.
                         } else if !state.board && state.opts.scroll_across {
+                            wheel = input.raw_scroll_delta.y;
+                            horizontal = input.smooth_scroll_delta.x;
                             page_scroll = input.smooth_scroll_delta.y;
                             1.
                         } else {
@@ -751,24 +840,16 @@ impl eframe::App for Viewer {
                         } else {
                             0.
                         };
-                        let scale = match state.fit {
-                            1 if half_page => 2. * view.width() / total.x,
-                            1 => view.width() / total.x,
-                            2 => view.height() / total.y,
-                            3 => 1. / ctx.pixels_per_point(),
-                            4 => state.opts.width as f32 / ctx.pixels_per_point() / total.x,
-                            _ => (view.width() / total.x).min(view.height() / total.y),
-                        } * state.zoom;
-                        if page_scroll != 0. {
-                            let limit = ((total * scale - view.size()) * 0.5).max(Vec2::ZERO);
-                            let next_y = state.pan.y.clamp(-limit.y, limit.y) + page_scroll;
-                            state.pan.y = next_y.clamp(-limit.y, limit.y);
-                            let dx = (next_y - state.pan.y) * if state.opts.rtl { -1. } else { 1. };
-                            if dx != 0. && limit.x > 0. {
-                                state.pan.x =
-                                    scroll_horizontal(state.pan.x, dx, limit.x, page_shift);
-                            }
-                        }
+                        let scale = reading::fit_scale(
+                            state.fit,
+                            total,
+                            view.size(),
+                            ctx.pixels_per_point(),
+                            state.opts.width,
+                            half_page,
+                        ) * state.zoom;
+                        let limits = ((total * scale - view.size()) * 0.5).max(Vec2::ZERO);
+                        state.adjust_page(limits, page_shift, page_scroll, horizontal, wheel);
                         for page_index in 0..=spread as usize {
                             let offset = if page_index == 0 {
                                 -sizes[1].x
@@ -904,62 +985,6 @@ impl eframe::App for Viewer {
                         }
                     }
                 }
-                if response.secondary_clicked() {
-                    if let Some(index) = over {
-                        state.index = index;
-                        state.reveal = true
-                    }
-                }
-                if state.opts.mouse[2] == "Context menu"
-                    && (over.is_some() || response.context_menu_opened())
-                {
-                    response.context_menu(|ui| {
-                        if ui
-                            .button(if state.board {
-                                "Open image"
-                            } else {
-                                "Return to canvas"
-                            })
-                            .clicked()
-                        {
-                            state.toggle_view();
-                            ui.close_menu()
-                        }
-                        if ui.button("Show metadata").clicked() {
-                            state.info = true;
-                            ui.close_menu()
-                        }
-                        if ui.button("Add to layout").clicked() {
-                            state.add(state.files[state.index].clone());
-                            ui.close_menu()
-                        }
-                        if ui.button("Split image…").clicked() {
-                            let count = state.editor.items.len();
-                            state.add(state.files[state.index].clone());
-                            if count < state.editor.items.len() {
-                                state.editor.start_cut()
-                            }
-                            ui.close_menu()
-                        }
-                        if ui.button("Find similar").clicked() {
-                            state.find(ctx, true);
-                            ui.close_menu()
-                        }
-                        if ui.button("Copy image").clicked() {
-                            copy = true;
-                            ui.close_menu()
-                        }
-                        if ui.button("Paste image").clicked() {
-                            state.clipboard_action(ctx, true);
-                            ui.close_menu()
-                        }
-                        if ui.button("Copy file path").clicked() {
-                            ui.ctx()
-                                .copy_text(state.files[state.index].display().to_string());
-                            ui.close_menu()
-                        }
-                    });
-                }
                 for (idx, button) in [
                     PointerButton::Primary,
                     PointerButton::Middle,
@@ -972,13 +997,40 @@ impl eframe::App for Viewer {
                 {
                     if response.clicked_by(button)
                         && !response.double_clicked()
-                        && (!state.board || idx != 0)
+                        && (!state.board || idx != 0 || state.opts.mouse[idx] != "None")
                     {
-                        mouse_command = Some(state.opts.mouse[idx].clone())
+                        let action = state.opts.mouse[idx].clone();
+                        if matches!(
+                            action.as_str(),
+                            "Context menu"
+                                | "Delete"
+                                | "Delete image"
+                                | "Move..."
+                                | "Move to last folder"
+                                | "Copy image"
+                                | "Copy file path"
+                                | "Set as wallpaper..."
+                                | "Metadata"
+                                | "Add image to layout"
+                                | "Split image..."
+                                | "Find similar"
+                                | "Add placeholder"
+                        ) {
+                            let Some(index) = over else { continue };
+                            state.clear_selection();
+                            state.index = index;
+                            state.reveal = true;
+                        }
+                        if action == "Context menu" {
+                            state.reading.context = response.interact_pointer_pos();
+                        } else if action != "None" {
+                            mouse_command = Some(action)
+                        }
                     }
                 }
                 if let Some(index) = chosen {
                     ctx.request_repaint();
+                    state.clear_selection();
                     state.index = index;
                     state.reveal = true;
                     if response.double_clicked() {
@@ -991,7 +1043,7 @@ impl eframe::App for Viewer {
                             Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
                                 .fill(Color32::from_gray(48)),
                         )
-                        .on_hover_text("Return to canvas");
+                        .on_hover_text(local("Return to canvas"));
                     if close.clicked() || response.double_clicked() {
                         ctx.request_repaint()
                     }
@@ -1016,6 +1068,7 @@ impl eframe::App for Viewer {
                 state.command(&cmd, ctx)
             }
         }
+        state.image_context(ctx);
         state.results(ctx, cache);
         if copy
             && !ctx.output(|output| {
@@ -1028,6 +1081,17 @@ impl eframe::App for Viewer {
             state.clipboard_action(ctx, false)
         }
         state.confirm_drop(ctx);
+        state.manage(ctx);
+        if state.saving.is_none() && !state.archives.is_empty() {
+            state.archives.retain(|directory| {
+                state.folder.as_deref() == Some(directory.path())
+                    || state.editor.uses_directory(directory.path())
+                    || state
+                        .files
+                        .iter()
+                        .any(|path| path.starts_with(directory.path()))
+            });
+        }
         state.opts.hide_files = state.hide_files;
         state.persist();
         cache.finish(state.board.then_some(&state.canvas_cache));
