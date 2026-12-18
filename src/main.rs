@@ -86,7 +86,7 @@ struct State {
     file_size: Option<(usize, String)>,
     join: bool,
     editor: LayoutEditor,
-    sources: Vec<(Rect, usize)>,
+    sources: Vec<(Rect, usize, DragSource)>,
     drag_origin: Option<(Pos2, usize)>,
     message: String,
     notice_until: Option<f64>,
@@ -112,6 +112,12 @@ fn panel_title(ui: &mut Ui, title: &str) -> bool {
     });
     close
 }
+#[derive(Clone, Copy, PartialEq)]
+enum DragSource {
+    FileList,
+    Image,
+}
+
 fn format_file_size(bytes: u64) -> String {
     let kb = bytes as f64 / 1024.;
     if kb >= 1024. {
@@ -133,6 +139,15 @@ fn preference() -> Option<PathBuf> {
     )
 }
 impl State {
+    fn file_drag_at(&self, pos: Pos2, ctrl: bool) -> Option<(Pos2, usize)> {
+        self.sources
+            .iter()
+            .find(|(rect, _, source)| {
+                rect.contains(pos)
+                    && (*source == DragSource::FileList || self.board || self.zoom <= 1. || ctrl)
+            })
+            .map(|(_, i, _)| (pos, *i))
+    }
     fn toggle_view(&mut self) {
         if self.board {
             self.camera = Some((self.index, self.zoom, self.pan));
@@ -196,7 +211,8 @@ impl State {
                     )
                     .on_hover_text(path.display().to_string());
                 {
-                    self.sources.push((r.rect.intersect(ui.clip_rect()), i))
+                    self.sources
+                        .push((r.rect.intersect(ui.clip_rect()), i, DragSource::FileList))
                 }
                 if r.clicked() {
                     self.select(i);
@@ -401,13 +417,10 @@ impl eframe::App for Viewer {
                         pos,
                         button: PointerButton::Primary,
                         pressed: true,
+                        modifiers,
                         ..
                     } => {
-                        s.drag_origin = s
-                            .sources
-                            .iter()
-                            .find(|(rect, _)| rect.contains(pos))
-                            .map(|(_, i)| (pos, *i));
+                        s.drag_origin = s.file_drag_at(pos, modifiers.ctrl);
                     }
                     Event::PointerMoved(pos)
                     | Event::PointerButton {
@@ -625,7 +638,8 @@ impl eframe::App for Viewer {
                     ui.separator();
                     ui.label("Drag an image or file name out to another app.");
                     ui.label("Drop in Explorer to choose Copy or Move.");
-                    ui.label("Middle-drag to pan. Scroll to zoom.");
+                    ui.label("Scroll to zoom. Drag a zoomed image to pan.");
+                    ui.label("Ctrl-drag to drag the file. Middle-drag always pans.");
                     ui.label("Double-click to open. Use × to return.");
                 });
             });
@@ -700,7 +714,11 @@ impl eframe::App for Viewer {
                         ui.add(Label::new(name(&p)).truncate())
                             .on_hover_text(p.display().to_string());
                         if ui.available_width() > 230. {
-                            ui.weak("Scroll to zoom    Middle-drag to pan");
+                            ui.weak(if !s.board && s.zoom > 1. {
+                                "Drag to pan    Ctrl-drag for file"
+                            } else {
+                                "Scroll to zoom    Middle-drag to pan"
+                            });
                         }
                     }
                 }
@@ -800,6 +818,7 @@ impl eframe::App for Viewer {
                     if s.board {
                         s.canvas_cache.pan(r.drag_delta())
                     }
+                    ctx.set_cursor_icon(CursorIcon::Grabbing);
                     s.pan += r.drag_delta()
                 }
                 if let Some(mouse) = r.hover_pos() {
@@ -872,6 +891,7 @@ impl eframe::App for Viewer {
                             s.sources.push((
                                 Rect::from_center_size(cell.center(), size * scale).intersect(view),
                                 i,
+                                DragSource::Image,
                             ));
                             paint.image(
                                 tex.id(),
@@ -995,6 +1015,34 @@ impl eframe::App for Viewer {
 }
 #[cfg(test)]
 mod navigation {
+    #[test]
+    fn zoomed_image_drag_pans_unless_ctrl_is_held() {
+        let mut s = canvas();
+        s.toggle_view();
+        let image = pos2(300., 200.);
+        let row = pos2(60., 80.);
+        s.sources = vec![
+            (
+                Rect::from_center_size(image, Vec2::splat(100.)),
+                0,
+                DragSource::Image,
+            ),
+            (
+                Rect::from_center_size(row, Vec2::splat(20.)),
+                0,
+                DragSource::FileList,
+            ),
+        ];
+        assert!(s.file_drag_at(image, false).is_some());
+        s.zoom = 2.;
+        assert!(s.file_drag_at(image, false).is_none());
+        assert!(s.file_drag_at(image, true).is_some());
+        assert!(s.file_drag_at(row, false).is_some());
+        s.join = true;
+        assert!(s.file_drag_at(image, false).is_none());
+        s.board = true;
+        assert!(s.file_drag_at(image, false).is_some());
+    }
     #[test]
     fn status_file_sizes() {
         assert_eq!(super::format_file_size(48), "< 0.1 KB");
