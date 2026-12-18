@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 mod images;
+mod layout;
+use layout::*;
 mod meta;
 use eframe::egui::*;
 use images::*;
@@ -17,6 +19,7 @@ fn main() -> eframe::Result {
         },
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
+            ctx.set_theme(Theme::Dark);
             ctx.set_visuals(Visuals::dark());
             ctx.style_mut(|s| {
                 s.spacing.button_padding = vec2(8., 6.);
@@ -60,10 +63,11 @@ struct State {
     meta: meta::Meta,
     loaded: Option<PathBuf>,
     join: bool,
-    list: Vec<PathBuf>,
-    horizontal: bool,
-    moving: Option<usize>,
+    editor: LayoutEditor,
+    sources: Vec<(Rect, usize)>,
+    drag_origin: Option<(Pos2, usize)>,
     message: String,
+    notice_until: Option<f64>,
     saving: Option<mpsc::Receiver<String>>,
     archives: Vec<tempfile::TempDir>,
     full: bool,
@@ -136,9 +140,14 @@ impl State {
                 let r = ui
                     .add_sized(
                         [ui.available_width(), row],
-                        SelectableLabel::new(i == self.index, name(path)),
+                        Button::new(name(path))
+                            .selected(i == self.index)
+                            .sense(Sense::click_and_drag()),
                     )
                     .on_hover_text(path.display().to_string());
+                if self.join {
+                    self.sources.push((r.rect.intersect(ui.clip_rect()), i))
+                }
                 if r.clicked() {
                     self.select(i);
                     self.reveal = false
@@ -244,10 +253,13 @@ impl State {
         self.message.clear()
     }
     fn add(&mut self, p: PathBuf) {
-        if !self.list.contains(&p) {
-            self.list.push(p)
+        match Piece::new(p) {
+            Ok(p) => {
+                self.editor.add(p);
+                self.join = true
+            }
+            Err(e) => self.message = e.to_string(),
         }
-        self.join = true
     }
     fn details(&mut self, ui: &mut Ui) {
         let Some(p) = self.current() else { return };
@@ -296,117 +308,88 @@ impl State {
         });
     }
     fn montage(&mut self, ui: &mut Ui, cache: &mut Cache) {
-        ui.heading(format!("Combine images · {}", self.list.len()));
-        ui.horizontal(|u| {
-            u.selectable_value(&mut self.horizontal, false, "Vertical");
-            u.selectable_value(&mut self.horizontal, true, "Horizontal");
-        });
-        ui.horizontal(|ui| {
-            if ui.button("Add files…").clicked() {
-                for f in FileDialog::new()
-                    .pick_files()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|p| supported(p))
-                {
-                    self.add(f)
-                }
-            }
-            if ui.button("Add all").clicked() {
-                for p in self.files.clone() {
-                    self.add(p)
-                }
-            }
-            if ui.button("Clear list").clicked() {
-                self.list.clear()
-            }
-        });
-        if ui
-            .add_enabled(
-                self.list.len() > 1 && self.saving.is_none(),
-                Button::new("Save as PNG…"),
-            )
-            .clicked()
-        {
-            if let Some(mut f) = FileDialog::new()
-                .add_filter("PNG", &["png"])
-                .set_file_name("joined.png")
-                .save_file()
-            {
-                if f.extension().is_none() {
-                    f.set_extension("png");
-                }
-                let paths = self.list.clone();
-                let vertical = !self.horizontal;
-                if paths.contains(&f) {
-                    self.message = "Choose a new filename to keep the original image.".into();
-                    return;
-                }
-                let (tx, rx) = mpsc::channel();
-                self.saving = Some(rx);
-                self.message = "Saving PNG…".into();
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let _ = tx.send(
-                        stitch(&paths, vertical, &f)
-                            .map_or_else(|e| e.to_string(), |_| format!("Saved {}", f.display())),
-                    );
-                    ctx.request_repaint();
-                });
-            }
-        }
-        ui.weak("Drag file names to change the order.");
-        let mut remove = None;
-        let mut target = None;
-        ScrollArea::vertical().show(ui, |ui| {
-            for (i, p) in self.list.iter().enumerate() {
-                ui.horizontal(|u| {
-                    if u.small_button("×")
-                        .on_hover_text("Remove from list")
-                        .clicked()
-                    {
-                        remove = Some(i)
-                    }
-                    if let Some(Ok((tex, _))) = cache.get(p, true) {
-                        u.add(Image::new(&tex).max_size(vec2(48., 48.)));
-                    }
-                    let r = u.add_sized(
-                        [u.available_width(), 48.],
-                        Button::new(format!("{}   {}", i + 1, name(p)))
-                            .sense(Sense::drag())
-                            .selected(self.moving == Some(i)),
-                    );
-                    if r.drag_started() {
-                        self.moving = Some(i)
-                    }
-                    if r.contains_pointer() {
-                        target = Some(i)
-                    }
-                });
-            }
-        });
-        if let Some(i) = remove {
-            self.list.remove(i);
-        }
-        if let (Some(a), Some(b)) = (self.moving, target) {
-            if a != b && a < self.list.len() && b < self.list.len() {
-                let p = self.list.remove(a);
-                self.list.insert(b, p);
-                self.moving = Some(b)
-            }
-        }
-        if !ui.input(|i| i.pointer.primary_down()) {
-            self.moving = None
+        if let Some((dest, parts)) = self.editor.show(ui, cache, self.saving.is_some()) {
+            let items = self.editor.items.clone();
+            let (tx, rx) = mpsc::channel();
+            self.saving = Some(rx);
+            self.message = "Saving…".into();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let msg = layout::export(&items, &dest, parts).map_or_else(
+                    |e| format!("Could not save. {e}"),
+                    |_| format!("Saved to {}", dest.display()),
+                );
+                let _ = tx.send(msg);
+                ctx.request_repaint();
+            });
         }
     }
 }
-
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         let s = &mut self.state;
         let cache = &mut self.cache;
         cache.begin();
+        if s.join && !s.settings {
+            let events = ctx.input(|i| i.events.clone());
+            for e in events {
+                match e {
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => {
+                        s.drag_origin = s
+                            .sources
+                            .iter()
+                            .find(|(rect, _)| rect.contains(pos))
+                            .map(|(_, i)| (pos, *i));
+                    }
+                    Event::PointerMoved(pos)
+                    | Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        ..
+                    } => {
+                        if let Some((start, i)) = s.drag_origin {
+                            if pos.distance(start) > 5. {
+                                s.drag_origin = None;
+                                if let Some(p) = s.files.get(i) {
+                                    match Piece::new(p.clone()) {
+                                        Ok(piece) => s.editor.incoming = Some(piece),
+                                        Err(e) => s.message = e.to_string(),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                s.drag_origin = None
+            }
+            if s.editor.incoming.is_some() {
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            }
+        } else {
+            s.drag_origin = None;
+            s.editor.incoming = None
+        }
+        s.sources.clear();
+        if s.notice_until.is_some_and(|t| ctx.input(|i| i.time) >= t) {
+            s.notice_until = None;
+            if s.message.starts_with("Saved to ") {
+                s.message.clear()
+            }
+        }
         if let Some(Ok(msg)) = s.saving.as_ref().map(|r| r.try_recv()) {
+            if msg.starts_with("Saved to ") {
+                s.notice_until = Some(ctx.input(|i| i.time) + 3.);
+                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+            }
             s.message = msg;
             s.saving = None
         }
@@ -480,8 +463,8 @@ impl eframe::App for Viewer {
                     .on_hover_text("Show image metadata (M)");
                 ui.toggle_value(&mut s.join, "Combine");
                 if ui
-                    .add_enabled(!s.files.is_empty(), Button::new("Add to combine list"))
-                    .on_hover_text("Add the selected image to the combine list (A)")
+                    .add_enabled(!s.files.is_empty(), Button::new("Add image"))
+                    .on_hover_text("Add the selected image to the layout (A)")
                     .clicked()
                     || key(Key::A)
                 {
@@ -557,7 +540,7 @@ impl eframe::App for Viewer {
                         .on_hover_text(p.display().to_string());
                     ui.separator();
                     ui.weak(format!(
-                        "{:.0}%    Scroll to zoom    Drag to pan",
+                        "{:.0}%    Scroll to zoom    Middle-drag to pan",
                         s.zoom * 100.
                     ));
                 }
@@ -597,8 +580,9 @@ impl eframe::App for Viewer {
                 .show(ctx, |u| s.details(u));
         }
         if s.join {
-            SidePanel::left("montage")
-                .default_width(270.)
+            SidePanel::right("montage")
+                .width_range(290.0..=850.0)
+                .default_width(390.)
                 .show(ctx, |u| s.montage(u, cache));
         }
         CentralPanel::default()
@@ -617,7 +601,9 @@ impl eframe::App for Viewer {
                     );
                     return;
                 }
-                if r.dragged() {
+                if (r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Primary))
+                    && s.editor.incoming.is_none()
+                {
                     s.pan += r.drag_delta()
                 }
                 if let Some(mouse) = r.hover_pos() {
@@ -632,6 +618,8 @@ impl eframe::App for Viewer {
                 let step = 260. * s.zoom;
                 let origin = center - vec2(cols as f32, n.div_ceil(cols) as f32) * step * 0.5;
                 let mut chosen = None;
+                let mut over = None;
+
                 let range = if s.board {
                     let row = |y: f32| {
                         (((y - origin.y) / step).floor().max(0.) as usize).min(n.div_ceil(cols))
@@ -669,6 +657,14 @@ impl eframe::App for Viewer {
                             chosen = Some(i)
                         }
                     }
+                    if r.interact_pointer_pos()
+                        .is_some_and(|pos| cell.contains(pos))
+                    {
+                        over = Some(i)
+                    }
+                    if s.join {
+                        s.sources.push((cell.intersect(view), i));
+                    }
                     let small = s.board && step <= 420.;
                     match cache.get(p, small).or_else(|| {
                         if !small {
@@ -702,6 +698,47 @@ impl eframe::App for Viewer {
                         }
                     }
                 }
+                if r.secondary_clicked() {
+                    if let Some(i) = over {
+                        s.index = i;
+                        s.reveal = true
+                    }
+                }
+                if over.is_some() || r.context_menu_opened() {
+                    r.context_menu(|ui| {
+                        if ui
+                            .button(if s.board {
+                                "Open image"
+                            } else {
+                                "Return to canvas"
+                            })
+                            .clicked()
+                        {
+                            s.toggle_view();
+                            ui.close_menu()
+                        }
+                        if ui.button("Show metadata").clicked() {
+                            s.info = true;
+                            ui.close_menu()
+                        }
+                        if ui.button("Add to layout").clicked() {
+                            s.add(s.files[s.index].clone());
+                            ui.close_menu()
+                        }
+                        if ui.button("Split image…").clicked() {
+                            let count = s.editor.items.len();
+                            s.add(s.files[s.index].clone());
+                            if count < s.editor.items.len() {
+                                s.editor.start_cut()
+                            }
+                            ui.close_menu()
+                        }
+                        if ui.button("Copy file path").clicked() {
+                            ui.ctx().copy_text(s.files[s.index].display().to_string());
+                            ui.close_menu()
+                        }
+                    });
+                }
                 if let Some(i) = chosen {
                     ctx.request_repaint();
                     s.index = i;
@@ -713,7 +750,8 @@ impl eframe::App for Viewer {
                     let close = ui
                         .put(
                             Rect::from_min_size(view.right_top() + vec2(-44., 10.), vec2(34., 34.)),
-                            Button::new(RichText::new("×").size(23.)).fill(Color32::from_gray(48)),
+                            Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
+                                .fill(Color32::from_gray(48)),
                         )
                         .on_hover_text("Return to canvas");
                     if close.clicked() || r.double_clicked() {

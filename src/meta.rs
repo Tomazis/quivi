@@ -71,8 +71,8 @@ pub fn read(p: &Path) -> Meta {
     let mut m = Meta::default();
     if let Ok((w, h)) = crate::images::dimensions(p) {
         m.dimensions = format!(
-            "{w} × {h}   ·   {} KB",
-            p.metadata().map_or(0, |f| f.len() / 1024)
+            "{w} × {h}   ·   {:.1} KiB",
+            p.metadata().map_or(0., |f| f.len() as f64 / 1024.)
         );
     }
     let mut raw = json!({});

@@ -1,5 +1,5 @@
 use ::image::{metadata::Orientation, ImageDecoder};
-fn decode_file(p: &Path) -> image::ImageResult<image::DynamicImage> {
+pub fn decode_file(p: &Path) -> image::ImageResult<image::DynamicImage> {
     let mut decoder = image::ImageReader::open(p)?.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut im = image::DynamicImage::from_decoder(decoder)?;
@@ -52,38 +52,6 @@ pub fn extract(path: &Path) -> Result<tempfile::TempDir> {
         }
     }
     Ok(dir)
-}
-pub fn stitch(paths: &[PathBuf], vertical: bool, dest: &Path) -> Result<()> {
-    let mut w = 0u32;
-    let mut h = 0u32;
-    for p in paths {
-        let (x, y) = dimensions(p)?;
-        if vertical {
-            w = w.max(x);
-            h = h.saturating_add(y)
-        } else {
-            w = w.saturating_add(x);
-            h = h.max(y)
-        }
-    }
-    if w as u64 * h as u64 > 200_000_000 {
-        return Err("Remove images to stay under 200 megapixels.".into());
-    }
-    let mut out = image::RgbaImage::new(w, h);
-    let mut offset = 0;
-    for p in paths {
-        let im = decode_file(p)?;
-        let (x, y) = if vertical { (0, offset) } else { (offset, 0) };
-        if x + im.width() > w || y + im.height() > h {
-            return Err("Image dimensions changed. Reopen the files and try again.".into());
-        }
-        image::imageops::replace(&mut out, &im, x.into(), y.into());
-        offset += if vertical { im.height() } else { im.width() };
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
-    out.write_to(&mut tmp, image::ImageFormat::Png)?;
-    tmp.persist(dest)?;
-    Ok(())
 }
 type Key = (PathBuf, bool);
 type Loaded = std::result::Result<(TextureHandle, Vec2), String>;
@@ -192,30 +160,5 @@ impl Cache {
             }
         }
         self.entries.retain(|_, (_, t)| *t != 0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn join_preserves_order_and_transparency() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let a = dir.path().join("a.png");
-        let b = dir.path().join("b.png");
-        let dest = dir.path().join("out.png");
-        image::RgbaImage::from_pixel(1, 2, image::Rgba([1, 0, 0, 255])).save(&a)?;
-        image::RgbaImage::from_pixel(3, 1, image::Rgba([2, 0, 0, 255])).save(&b)?;
-        stitch(&[a.clone(), b.clone()], true, &dest)?;
-        let out = image::open(&dest)?.into_rgba8();
-        assert_eq!(out.dimensions(), (3, 3));
-        assert_eq!(out[(0, 2)][0], 2);
-        assert_eq!(out[(1, 0)][3], 0);
-        stitch(&[b, a], false, &dest)?;
-        let out = image::open(&dest)?.into_rgba8();
-        assert_eq!(out.dimensions(), (4, 2));
-        assert_eq!(out[(3, 1)][0], 1);
-        assert_eq!(out[(1, 1)][3], 0);
-        Ok(())
     }
 }
