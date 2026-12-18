@@ -62,6 +62,7 @@ struct State {
     tab: usize,
     meta: meta::Meta,
     loaded: Option<PathBuf>,
+    file_size: Option<(usize, String)>,
     join: bool,
     editor: LayoutEditor,
     sources: Vec<(Rect, usize)>,
@@ -71,6 +72,16 @@ struct State {
     saving: Option<mpsc::Receiver<String>>,
     archives: Vec<tempfile::TempDir>,
     full: bool,
+}
+fn format_file_size(bytes: u64) -> String {
+    let kb = bytes as f64 / 1024.;
+    if kb >= 1024. {
+        format!("{:.2} MB", kb / 1024.)
+    } else if bytes > 0 && kb < 0.1 {
+        "< 0.1 KB".into()
+    } else {
+        format!("{kb:.1} KB")
+    }
 }
 fn name(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into()
@@ -248,6 +259,7 @@ impl State {
         self.camera = None;
         self.reveal = true;
         self.files = paths;
+        self.file_size = None;
         self.reset();
         self.loaded = None;
         self.message.clear()
@@ -533,6 +545,16 @@ impl eframe::App for Viewer {
                         None => "…".into(),
                     };
                     ui.label(dimensions).on_hover_text("Image width × height");
+                    if s.file_size.as_ref().map(|(i, _)| *i) != Some(s.index) {
+                        let size = p
+                            .metadata()
+                            .map(|m| format_file_size(m.len()))
+                            .unwrap_or_else(|_| "—".into());
+                        s.file_size = Some((s.index, size));
+                    }
+                    if let Some((_, size)) = &s.file_size {
+                        ui.label(size).on_hover_text("File size");
+                    }
                     ui.separator();
                     ui.label(format!("{:.0}%", s.zoom * 100.));
                     if s.message.is_empty() {
@@ -784,6 +806,13 @@ impl eframe::App for Viewer {
 }
 #[cfg(test)]
 mod navigation {
+    #[test]
+    fn status_file_sizes() {
+        assert_eq!(super::format_file_size(48), "< 0.1 KB");
+        assert_eq!(super::format_file_size(1536), "1.5 KB");
+        assert_eq!(super::format_file_size(1048576), "1.00 MB");
+        assert_eq!(super::format_file_size(1572864), "1.50 MB");
+    }
     use super::*;
     fn canvas() -> State {
         State {
