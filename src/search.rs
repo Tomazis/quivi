@@ -11,38 +11,38 @@ struct Print {
     colors: Vec<u8>,
 }
 impl Print {
-    fn load(p: &Path) -> Result<Self> {
-        let im = decode_file(p)?.into_rgba8();
-        let mut h = DefaultHasher::new();
-        im.as_raw().hash(&mut h);
+    fn load(path: &Path) -> Result<Self> {
+        let im = decode_file(path)?.into_rgba8();
+        let mut hasher = DefaultHasher::new();
+        im.as_raw().hash(&mut hasher);
         let tiny = image::imageops::thumbnail(&im, 9, 8);
         let mut edges = 0;
         for row in tiny.rows() {
             let mut prev = None;
             for px in row {
-                let y = (px[0] as i32 * 3 + px[1] as i32 * 6 + px[2] as i32) * px[3] as i32;
-                if let Some(x) = prev {
-                    edges = (edges << 1) | u64::from(x > y)
+                let luminance = (px[0] as i32 * 3 + px[1] as i32 * 6 + px[2] as i32) * px[3] as i32;
+                if let Some(previous) = prev {
+                    edges = (edges << 1) | u64::from(previous > luminance)
                 }
-                prev = Some(y);
+                prev = Some(luminance);
             }
         }
         Ok(Self {
-            hash: h.finish(),
+            hash: hasher.finish(),
             size: im.dimensions(),
             edges,
             colors: tiny.into_raw(),
         })
     }
-    fn distance(&self, b: &Self) -> f32 {
+    fn distance(&self, other: &Self) -> f32 {
         let color = self
             .colors
             .iter()
-            .zip(&b.colors)
-            .map(|(x, y)| x.abs_diff(*y) as f32)
+            .zip(&other.colors)
+            .map(|(left, right)| left.abs_diff(*right) as f32)
             .sum::<f32>()
             / (self.colors.len() as f32 * 255.);
-        let shape = (self.edges ^ b.edges).count_ones() as f32 / 64.;
+        let shape = (self.edges ^ other.edges).count_ones() as f32 / 64.;
         0.55 * color + 0.45 * shape
     }
 }
@@ -56,50 +56,57 @@ fn scan(
     let mut groups = std::collections::HashMap::new();
     let mut ranked = vec![];
     let mut skipped = 0;
-    for (i, p) in files.into_iter().enumerate() {
+    for (index, path) in files.into_iter().enumerate() {
         if Arc::strong_count(&progress) == 1 {
             return Ok((vec![], skipped));
         }
-        progress.store(i + 1, Ordering::Relaxed);
-        if Some(&p) == target.as_ref() {
+        progress.store(index + 1, Ordering::Relaxed);
+        if Some(&path) == target.as_ref() {
             continue;
         }
-        let Ok(fp) = Print::load(&p) else {
+        let Ok(fp) = Print::load(&path) else {
             skipped += 1;
             continue;
         };
         if let Some(base) = &reference {
-            ranked.push((base.distance(&fp), p))
+            ranked.push((base.distance(&fp), path))
         } else {
             groups
                 .entry((fp.size, fp.hash))
                 .or_insert_with(Vec::new)
-                .push(p)
+                .push(path)
         }
     }
     let mut rows = vec![];
     if reference.is_some() {
-        ranked.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (d, p) in ranked.into_iter().filter(|(d, _)| *d <= 0.26).take(100) {
-            rows.push((format!("{:.1}% match", 100. - 100. * d), p))
+        ranked.sort_by(|left, right| left.0.total_cmp(&right.0));
+        for (distance, path) in ranked
+            .into_iter()
+            .filter(|(distance, _)| *distance <= 0.26)
+            .take(100)
+        {
+            rows.push((format!("{:.1}% match", 100. - 100. * distance), path))
         }
     } else {
-        let mut sets: Vec<_> = groups.into_values().filter(|g| g.len() > 1).collect();
-        sets.sort_by(|a, b| a[0].cmp(&b[0]));
-        for (i, set) in sets.into_iter().enumerate() {
+        let mut sets: Vec<_> = groups
+            .into_values()
+            .filter(|group| group.len() > 1)
+            .collect();
+        sets.sort_by(|left, right| left[0].cmp(&right[0]));
+        for (index, set) in sets.into_iter().enumerate() {
             let base = decode_file(&set[0])?.into_rgba8();
             let mut verified = vec![set[0].clone()];
-            for p in set.into_iter().skip(1) {
+            for path in set.into_iter().skip(1) {
                 if Arc::strong_count(&progress) == 1 {
                     return Ok((vec![], skipped));
                 }
-                if decode_file(&p)?.into_rgba8() == base {
-                    verified.push(p)
+                if decode_file(&path)?.into_rgba8() == base {
+                    verified.push(path)
                 }
             }
             if verified.len() > 1 {
-                for p in verified {
-                    rows.push((format!("Group {}", i + 1), p))
+                for path in verified {
+                    rows.push((format!("Group {}", index + 1), path))
                 }
             }
         }
@@ -110,9 +117,11 @@ fn scan(
 #[test]
 fn duplicates_and_resized_matches() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let paths = ["original.png", "copy.png", "small.png", "other.png"].map(|n| dir.path().join(n));
-    let original =
-        image::RgbaImage::from_fn(90, 80, |x, _| image::Rgba([255 - (x * 2) as u8, 0, 0, 255]));
+    let paths = ["original.png", "copy.png", "small.png", "other.png"]
+        .map(|filename| dir.path().join(filename));
+    let original = image::RgbaImage::from_fn(90, 80, |column, _| {
+        image::Rgba([255 - (column * 2) as u8, 0, 0, 255])
+    });
     original.save(&paths[0])?;
     std::fs::copy(&paths[0], &paths[1])?;
     image::imageops::thumbnail(&original, 45, 40).save(&paths[2])?;
@@ -120,12 +129,12 @@ fn duplicates_and_resized_matches() -> Result<()> {
     let progress = Arc::new(AtomicUsize::new(0));
     let (duplicates, _) = scan(paths.to_vec(), None, progress.clone())?;
     assert_eq!(
-        duplicates.iter().map(|r| &r.1).collect::<Vec<_>>(),
+        duplicates.iter().map(|row| &row.1).collect::<Vec<_>>(),
         vec![&paths[0], &paths[1]]
     );
     let (similar, _) = scan(paths.to_vec(), Some(paths[0].clone()), progress.clone())?;
     assert_eq!(
-        similar.iter().map(|r| &r.1).collect::<Vec<_>>(),
+        similar.iter().map(|row| &row.1).collect::<Vec<_>>(),
         vec![&paths[1], &paths[2]]
     );
     Ok(())
@@ -148,7 +157,7 @@ impl State {
         self.search = Search {
             title: target.as_ref().map_or_else(
                 || "Duplicate images".into(),
-                |p| format!("Similar to {}", name(p)),
+                |path| format!("Similar to {}", name(path)),
             ),
             total: files.len(),
             rx: Some(rx),
@@ -163,70 +172,70 @@ impl State {
         });
     }
     pub fn results(&mut self, ctx: &Context, cache: &mut Cache) {
-        let s = &mut self.search;
-        if !s.open {
+        let search = &mut self.search;
+        if !search.open {
             return;
         }
-        if let Some(Ok(result)) = s.rx.as_ref().map(|r| r.try_recv()) {
-            s.rx = None;
+        if let Some(Ok(result)) = search.rx.as_ref().map(|receiver| receiver.try_recv()) {
+            search.rx = None;
             match result {
-                Ok((rows, n)) => {
-                    s.rows = rows;
-                    s.note = format!("{} results · {n} skipped", s.rows.len())
+                Ok((rows, skipped)) => {
+                    search.rows = rows;
+                    search.note = format!("{} results · {skipped} skipped", search.rows.len())
                 }
-                Err(e) => s.note = e.to_string(),
+                Err(error) => search.note = error.to_string(),
             }
         }
         let mut pick = None;
-        Window::new(&s.title)
+        Window::new(&search.title)
             .id(Id::new("search"))
-            .open(&mut s.open)
+            .open(&mut search.open)
             .default_pos(pos2(230., 85.))
             .default_width(345.)
             .show(ctx, |ui| {
-                if s.rx.is_some() {
+                if search.rx.is_some() {
                     ui.label(format!(
                         "Scanning {} of {}",
-                        s.progress.load(Ordering::Relaxed),
-                        s.total
+                        search.progress.load(Ordering::Relaxed),
+                        search.total
                     ));
                     ctx.request_repaint_after(std::time::Duration::from_millis(150));
                     return;
                 }
-                ui.label(&s.note);
+                ui.label(&search.note);
                 ScrollArea::vertical().max_height(450.).show_rows(
                     ui,
                     54.,
-                    s.rows.len(),
+                    search.rows.len(),
                     |ui, range| {
-                        for i in range {
-                            let (tag, p) = &s.rows[i];
+                        for index in range {
+                            let (tag, path) = &search.rows[index];
                             ui.horizontal(|ui| {
-                                if let Some(Ok((tex, _))) = cache.get(p, true) {
+                                if let Some(Ok((tex, _))) = cache.get(path, true) {
                                     ui.add(Image::new(&tex).max_size(vec2(50., 50.)));
                                 }
                                 if ui
                                     .add_sized(
                                         [ui.available_width(), 54.],
-                                        Button::new(format!("{tag}   {}", name(p)))
-                                            .selected(self.files.get(self.index) == Some(p)),
+                                        Button::new(format!("{tag}   {}", name(path)))
+                                            .selected(self.files.get(self.index) == Some(path)),
                                     )
-                                    .on_hover_text(p.display().to_string())
+                                    .on_hover_text(path.display().to_string())
                                     .clicked()
                                 {
-                                    pick = Some(p.clone())
+                                    pick = Some(path.clone())
                                 }
                             });
                         }
                     },
                 );
             });
-        if !s.open {
-            *s = Search::default()
+        if !search.open {
+            *search = Search::default()
         }
-        if let Some(p) = pick {
-            if let Some(i) = self.files.iter().position(|f| *f == p) {
-                self.select(i)
+        if let Some(path) = pick {
+            if let Some(index) = self.files.iter().position(|file| *file == path) {
+                self.select(index)
             }
         }
     }

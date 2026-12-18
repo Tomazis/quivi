@@ -16,10 +16,16 @@ use windows::{
         UI::{Accessibility::*, Shell::*, WindowsAndMessaging::*},
     },
 };
-fn wide(p: &Path) -> Vec<u16> {
-    p.as_os_str()
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str()
         .encode_wide()
-        .map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c })
+        .map(|character| {
+            if character == b'/' as u16 {
+                b'\\' as u16
+            } else {
+                character
+            }
+        })
         .chain([0])
         .collect()
 }
@@ -29,8 +35,8 @@ fn shell_target() -> Option<(HWND, POINT, bool)> {
         GetCursorPos(&mut pt).ok()?;
         let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
         let mut buf = [0; 64];
-        let n = GetClassNameW(root, &mut buf);
-        match String::from_utf16_lossy(&buf[..n as usize]).as_str() {
+        let length = GetClassNameW(root, &mut buf);
+        match String::from_utf16_lossy(&buf[..length as usize]).as_str() {
             "CabinetWClass" | "ExploreWClass" => Some((root, pt, false)),
             "Progman" | "WorkerW" => Some((root, pt, true)),
             _ => None,
@@ -78,16 +84,16 @@ unsafe fn folder_for_tab(tab: IDispatch, root: HWND) -> Result<PathBuf> {
     if !ok.as_bool() {
         return Err(E_FAIL.into());
     }
-    let n = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
-    Ok(OsString::from_wide(&buf[..n]).into())
+    let length = buf.iter().position(|unit| *unit == 0).unwrap_or(buf.len());
+    Ok(OsString::from_wide(&buf[..length]).into())
 }
 unsafe fn explorer_path(root: HWND) -> Result<PathBuf> {
     let tabs: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
-    for i in 0..tabs.Count()? {
+    for tab_index in 0..tabs.Count()? {
         let mut index = VARIANT::default();
-        let v = &mut *index.Anonymous.Anonymous;
-        v.vt = VT_I4;
-        v.Anonymous.lVal = i;
+        let variant = &mut *index.Anonymous.Anonymous;
+        variant.vt = VT_I4;
+        variant.Anonymous.lVal = tab_index;
         if let Ok(path) = tabs.Item(index).and_then(|tab| folder_for_tab(tab, root)) {
             return Ok(path);
         }

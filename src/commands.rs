@@ -42,6 +42,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Fit window",
             "Reset zoom and position",
             "Show spread",
+            "Fit half of wide pages",
             "Rotate clockwise",
             "Rotate counter clockwise",
             "Play / pause",
@@ -86,8 +87,8 @@ pub const MENU: &[(&str, &[&str])] = &[
 ];
 impl State {
     pub fn go(&mut self, step: isize) {
-        let n = self.files.len();
-        if n == 0 {
+        let file_count = self.files.len();
+        if file_count == 0 {
             return;
         }
         let stride = if self.opts.spread && !self.board {
@@ -98,13 +99,13 @@ impl State {
         let next = if self.waiting {
             0
         } else if step > 0 {
-            if self.index + stride >= n {
+            if self.index + stride >= file_count {
                 0
             } else {
                 self.index + stride
             }
         } else if self.index == 0 {
-            (n - 1) / stride * stride
+            (file_count - 1) / stride * stride
         } else {
             self.index.saturating_sub(stride)
         };
@@ -119,8 +120,8 @@ impl State {
         match cmd {
             "Open files..." => self.open(FileDialog::new().pick_files().unwrap_or_default()),
             "Open folder..." => {
-                if let Some(p) = FileDialog::new().pick_folder() {
-                    self.open(vec![p])
+                if let Some(path) = FileDialog::new().pick_folder() {
+                    self.open(vec![path])
                 }
             }
             "Open selected directory" => {
@@ -140,20 +141,20 @@ impl State {
             "Copy image" => self.clipboard_action(ctx, false),
             "Paste image" => self.clipboard_action(ctx, true),
             "Copy file path" => {
-                if let Some(p) = current {
-                    ctx.copy_text(p.display().to_string())
+                if let Some(path) = current {
+                    ctx.copy_text(path.display().to_string())
                 }
             }
             "Move..." => {
-                if let Some(p) = current {
+                if let Some(path) = current {
                     if let Some(dir) = FileDialog::new().pick_folder() {
-                        self.pending = Some((p, dir))
+                        self.pending = Some((path, dir))
                     }
                 }
             }
             "Delete" | "Set as wallpaper..." => {
-                if let Some(p) = current {
-                    self.confirm_file = Some((p, cmd == "Delete"))
+                if let Some(path) = current {
+                    self.confirm_file = Some((path, cmd == "Delete"))
                 }
             }
             "Refresh" => {
@@ -178,20 +179,26 @@ impl State {
             "Metadata" => self.info = !self.info,
             "Combine & split" => self.join = !self.join,
             "Zoom in" | "Zoom out" => {
-                let z = self.zoom;
-                self.zoom = (z * if cmd == "Zoom in" { 1.25 } else { 0.8 })
+                let previous_zoom = self.zoom;
+                self.zoom = (previous_zoom * if cmd == "Zoom in" { 1.25 } else { 0.8 })
                     .clamp(if self.board { 0.25 } else { 0.03 }, 64.);
-                self.pan *= self.zoom / z
+                self.pan *= self.zoom / previous_zoom
             }
             "Reset zoom and position" => {
-                self.fit = self.opts.fit;
+                self.fit = self.opts.initial_fit();
                 self.reset()
             }
             "Fit window" | "Fit width" | "Fit height" | "Zoom 100%" => {
                 if self.board {
                     self.toggle_view()
                 }
-                self.fit = options::FIT.iter().position(|v| *v == cmd).unwrap_or(0);
+                if cmd != "Fit width" {
+                    self.opts.half_width = false;
+                }
+                self.fit = options::FIT
+                    .iter()
+                    .position(|fit_label| *fit_label == cmd)
+                    .unwrap_or(0);
                 self.reset()
             }
             "Rotate clockwise" | "Rotate counter clockwise" => {
@@ -201,11 +208,24 @@ impl State {
                 self.rotation = (self.rotation + if cmd == "Rotate clockwise" { 1 } else { 3 }) % 4;
                 self.reset()
             }
+            "Fit half of wide pages" => {
+                if self.board {
+                    self.toggle_view()
+                }
+                self.opts.half_width = !self.opts.half_width;
+                self.opts.spread = false;
+                self.fit = self.opts.initial_fit();
+                self.reset()
+            }
             "Show spread" => {
                 if self.board {
                     self.toggle_view()
                 }
                 self.opts.spread = !self.opts.spread;
+                if self.opts.half_width {
+                    self.opts.half_width = false;
+                    self.fit = self.opts.initial_fit();
+                }
                 self.reset()
             }
             "Play / pause" => {
@@ -220,42 +240,41 @@ impl State {
                 }
             }
             "Add image to layout" | "Split image..." => {
-                if let Some(p) = current {
-                    let n = self.editor.items.len();
-                    self.add(p);
-                    if self.editor.items.len() > n && cmd == "Split image..." {
+                if let Some(path) = current {
+                    let item_count = self.editor.items.len();
+                    self.add(path);
+                    if self.editor.items.len() > item_count && cmd == "Split image..." {
                         self.editor.start_cut()
                     }
                 }
             }
             "Add to favorites" => {
-                if let Some(p) = self.folder.clone().or(current) {
-                    if !self.opts.favorites.contains(&p) {
-                        self.opts.favorites.push(p)
+                if let Some(path) = self.folder.clone().or(current) {
+                    if !self.opts.favorites.contains(&path) {
+                        self.opts.favorites.push(path)
                     }
                 }
             }
-            "Remove from favorites" => self
-                .opts
-                .favorites
-                .retain(|p| Some(p) != self.folder.as_ref() && Some(p) != current.as_ref()),
+            "Remove from favorites" => self.opts.favorites.retain(|path| {
+                Some(path) != self.folder.as_ref() && Some(path) != current.as_ref()
+            }),
             "Add placeholder" => {
-                if let Some(p) = current {
+                if let Some(path) = current {
                     if self.opts.single {
                         self.opts.marks.clear()
                     }
-                    self.opts.marks.retain(|old| old.parent() != p.parent());
-                    self.opts.marks.push(p)
+                    self.opts.marks.retain(|old| old.parent() != path.parent());
+                    self.opts.marks.push(path)
                 }
             }
             "Remove placeholder" => {
-                if let Some(p) = current {
-                    self.opts.marks.retain(|old| old.parent() != p.parent())
+                if let Some(path) = current {
+                    self.opts.marks.retain(|old| old.parent() != path.parent())
                 }
             }
             "Open last placeholder" => {
-                if let Some(p) = self.opts.marks.last().cloned() {
-                    self.open(vec![p])
+                if let Some(path) = self.opts.marks.last().cloned() {
+                    self.open(vec![path])
                 }
             }
             "About..." => self.about = true,
@@ -290,6 +309,7 @@ impl State {
                                 "File list" => !self.hide_files,
                                 "Full screen" => self.full,
                                 "Show spread" => self.opts.spread,
+                                "Fit half of wide pages" => self.opts.half_width,
                                 "Canvas" => self.board,
                                 "Metadata" => self.info,
                                 "Combine & split" => self.join,
@@ -324,11 +344,20 @@ impl State {
                             } else {
                                 self.tr(label)
                             };
+                            let button = match label {
+                                "Add to favorites" => {
+                                    Button::image_and_text(Icon::AddFavorite.image(ui), caption)
+                                }
+                                "Remove from favorites" => {
+                                    Button::image_and_text(Icon::RemoveFavorite.image(ui), caption)
+                                }
+                                "File list" => {
+                                    Button::image_and_text(Icon::View.image(ui), caption)
+                                }
+                                _ => Button::new(caption),
+                            };
                             if ui
-                                .add_enabled(
-                                    enabled,
-                                    Button::new(caption).shortcut_text(key).selected(selected),
-                                )
+                                .add_enabled(enabled, button.shortcut_text(key).selected(selected))
                                 .clicked()
                             {
                                 action = Some(label);
@@ -351,7 +380,7 @@ impl State {
                                 ScrollArea::vertical().id_salt(marks).max_height(190.).show(
                                     ui,
                                     |ui| {
-                                        for (idx, p) in list.iter().enumerate() {
+                                        for (idx, path) in list.iter().enumerate() {
                                             ui.horizontal(|ui| {
                                                 if ui
                                                     .small_button("×")
@@ -361,11 +390,11 @@ impl State {
                                                     forget = Some((marks, idx))
                                                 }
                                                 if ui
-                                                    .button(name(p))
-                                                    .on_hover_text(p.display().to_string())
+                                                    .button(name(path))
+                                                    .on_hover_text(path.display().to_string())
                                                     .clicked()
                                                 {
-                                                    open = Some(p.clone());
+                                                    open = Some(path.clone());
                                                     ui.close_menu()
                                                 }
                                             });
@@ -378,16 +407,16 @@ impl State {
                 }
             });
         });
-        if let Some((marks, i)) = forget {
+        if let Some((marks, index)) = forget {
             if marks {
-                self.opts.marks.remove(i);
+                self.opts.marks.remove(index);
             } else {
-                self.opts.favorites.remove(i);
+                self.opts.favorites.remove(index);
             }
         }
-        if let Some(p) = open {
-            if p.exists() {
-                self.open(vec![p])
+        if let Some(path) = open {
+            if path.exists() {
+                self.open(vec![path])
             } else {
                 self.message = "Saved location no longer exists.".into()
             }
@@ -410,15 +439,15 @@ impl State {
                 );
             });
         Window::new("Keyboard & mouse").open(&mut self.guide).show(ctx,|ui|{
-ui.label("Double-click a folder to enter it. Click .. to go up.");
+ui.label("Double-click a folder to enter it. Click the up arrow to go up.");
 ui.label("Scroll to zoom. Drag to pan. Ctrl-drag an image or drag its file name to transfer it.");
 ui.label("Double-click a canvas image to open it. Click × to return.");
 ui.label("Use View for thumbnails, hidden files, animation and two-page spreads.");
 ui.label("Combine & split accepts images from Files and Canvas.");
 ui.separator();
-ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(k,v)in &self.opts.keys{ui.label(format!("{k}    {v}"));}});
+ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(shortcut,command)in &self.opts.keys{ui.label(format!("{shortcut}    {command}"));}});
 });
-        if let Some((p, delete)) = self.confirm_file.clone() {
+        if let Some((path, delete)) = self.confirm_file.clone() {
             let mut accept = false;
             let response = Modal::new(Id::new("confirm-file")).show(ctx, |ui| {
                 ui.set_max_width(450.);
@@ -427,7 +456,7 @@ ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(k,v)in &self.opts.keys{
                 } else {
                     "Set this image as your desktop wallpaper?"
                 });
-                ui.label(p.display().to_string());
+                ui.label(path.display().to_string());
                 if delete {
                     ui.label(
                         "Windows may permanently delete files on drives without a Recycle Bin.",
@@ -447,13 +476,13 @@ ScrollArea::vertical().max_height(300.).show(ui,|ui|{for(k,v)in &self.opts.keys{
             }
             if accept {
                 self.confirm_file = None;
-                match shell_action(&p, delete) {
+                match shell_action(&path, delete) {
                     Ok(()) => {
                         if delete {
                             self.rescan()
                         }
                     }
-                    Err(e) => self.message = e.to_string(),
+                    Err(error) => self.message = error.to_string(),
                 }
             }
         }

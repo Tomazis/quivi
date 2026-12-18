@@ -1,19 +1,22 @@
 use super::*;
 use std::os::windows::fs::MetadataExt;
-pub fn visible(p: &Path, hidden: bool) -> bool {
+pub fn visible(path: &Path, hidden: bool) -> bool {
     hidden
-        || (!name(p).starts_with('.') && p.metadata().is_ok_and(|m| m.file_attributes() & 2 == 0))
+        || (!name(path).starts_with('.')
+            && path
+                .metadata()
+                .is_ok_and(|metadata| metadata.file_attributes() & 2 == 0))
 }
 fn children(dir: &Path, hidden: bool) -> Vec<PathBuf> {
     let mut list = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .filter(|p| visible(p, hidden))
+        .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_dir()))
+        .map(|entry| entry.path())
+        .filter(|path| visible(path, hidden))
         .collect::<Vec<_>>();
-    list.sort_by(|a, b| natord::compare_ignore_case(&name(a), &name(b)));
+    list.sort_by(|left, right| natord::compare_ignore_case(&name(left), &name(right)));
     list
 }
 impl State {
@@ -23,7 +26,10 @@ impl State {
             .as_deref()
             .map(|dir| children(dir, self.opts.hidden))
             .unwrap_or_default();
-        self.selected_dir = self.selected_dir.take().filter(|p| self.dirs.contains(p));
+        self.selected_dir = self
+            .selected_dir
+            .take()
+            .filter(|path| self.dirs.contains(path));
     }
     pub fn parent(&mut self) {
         if let Some(old) = self.folder.clone() {
@@ -37,7 +43,7 @@ impl State {
         let Some(dir) = &self.folder else { return };
         let Some(parent) = dir.parent() else { return };
         let dirs = children(parent, self.opts.hidden);
-        if let Some(index) = dirs.iter().position(|p| p == dir) {
+        if let Some(index) = dirs.iter().position(|path| path == dir) {
             let next = (index as isize + delta).rem_euclid(dirs.len() as isize);
             self.open(vec![dirs[next as usize].clone()])
         }
@@ -55,15 +61,24 @@ impl State {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    self.folder.as_ref().and_then(|d| d.parent()).is_some(),
-                    Button::new(".."),
+                    self.folder
+                        .as_ref()
+                        .and_then(|directory| directory.parent())
+                        .is_some(),
+                    Button::image(Icon::Parent.image(ui)),
                 )
                 .on_hover_text(self.tr("Open parent"))
                 .clicked()
             {
                 self.parent()
             }
-            if ui.button(self.tr("Browse...")).clicked() {
+            if ui
+                .add(Button::image_and_text(
+                    Icon::Folder.image(ui),
+                    self.tr("Browse..."),
+                ))
+                .clicked()
+            {
                 open = FileDialog::new().pick_folder()
             }
         });
@@ -76,28 +91,28 @@ impl State {
                 .id_salt("directories")
                 .max_height((ui.available_height() * 0.32).max(64.))
                 .show_rows(ui, 23., self.dirs.len(), |ui, range| {
-                    for i in range {
-                        let p = &self.dirs[i];
-                        let r = ui
+                    for index in range {
+                        let path = &self.dirs[index];
+                        let response = ui
                             .add_sized(
                                 [ui.available_width(), 23.],
-                                Button::new(format!("📁  {}", name(p)))
-                                    .selected(self.selected_dir.as_ref() == Some(p))
+                                Button::image_and_text(Icon::Folder.image(ui), name(path))
+                                    .selected(self.selected_dir.as_ref() == Some(path))
                                     .truncate(),
                             )
-                            .on_hover_text(p.display().to_string());
-                        if r.clicked() {
-                            self.selected_dir = Some(p.clone())
+                            .on_hover_text(path.display().to_string());
+                        if response.clicked() {
+                            self.selected_dir = Some(path.clone())
                         }
-                        if r.double_clicked() {
-                            open = Some(p.clone())
+                        if response.double_clicked() {
+                            open = Some(path.clone())
                         }
                     }
                 });
             ui.separator();
         }
-        if let Some(p) = open {
-            self.open(vec![p]);
+        if let Some(path) = open {
+            self.open(vec![path]);
             ui.ctx().request_repaint();
             return;
         }
@@ -122,22 +137,22 @@ impl State {
             )
         }
         area.show_rows(ui, row, self.files.len(), |ui, range| {
-            for i in range {
-                let p = &self.files[i];
-                let (rect, r) = ui
+            for index in range {
+                let path = &self.files[index];
+                let (rect, response) = ui
                     .allocate_exact_size(vec2(ui.available_width(), row), Sense::click_and_drag());
-                if !self.waiting && self.index == i {
+                if !self.waiting && self.index == index {
                     ui.painter()
                         .rect_filled(rect, 3., ui.visuals().selection.bg_fill);
-                } else if r.hovered() {
+                } else if response.hovered() {
                     ui.painter()
                         .rect_filled(rect, 3., ui.visuals().widgets.hovered.bg_fill);
                 }
-                let mut x = rect.left() + 6.;
+                let mut text_left = rect.left() + 6.;
                 if self.opts.thumbnails {
-                    if let Some(Ok((tex, size))) = cache.get(p, true) {
+                    if let Some(Ok((tex, size))) = cache.get(path, true) {
                         let dst = Rect::from_center_size(
-                            pos2(x + 30., rect.center().y),
+                            pos2(text_left + 30., rect.center().y),
                             size * (60. / size.max_elem()),
                         );
                         ui.painter().image(
@@ -147,29 +162,29 @@ impl State {
                             Color32::WHITE,
                         );
                     }
-                    x += 66.;
+                    text_left += 66.;
                 }
                 let mut text = rect;
-                text.min.x = x;
+                text.min.x = text_left;
                 ui.painter()
                     .with_clip_rect(text.intersect(ui.clip_rect()))
                     .text(
                         text.left_center(),
                         Align2::LEFT_CENTER,
-                        name(p),
+                        name(path),
                         FontId::proportional(13.),
                         ui.visuals().text_color(),
                     );
                 self.sources
-                    .push((rect.intersect(ui.clip_rect()), i, DragSource::FileList));
-                let r = r.on_hover_text(p.display().to_string());
-                if r.clicked() {
+                    .push((rect.intersect(ui.clip_rect()), index, DragSource::FileList));
+                let response = response.on_hover_text(path.display().to_string());
+                if response.clicked() {
                     self.selected_dir = None;
-                    self.select(i);
+                    self.select(index);
                     self.reveal = false;
                     ui.ctx().request_repaint()
                 }
-                if r.double_clicked() && self.board {
+                if response.double_clicked() && self.board {
                     self.toggle_view()
                 }
             }
@@ -183,22 +198,22 @@ mod tests {
     fn folders_and_hidden() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        for d in ["one", "two"] {
-            std::fs::create_dir(root.join(d))?
+        for directory in ["one", "two"] {
+            std::fs::create_dir(root.join(directory))?
         }
         std::fs::write(root.join(".hidden.jpg"), [])?;
-        let mut s = State::default();
-        s.open(vec![root.to_owned()]);
-        assert_eq!(s.dirs.len(), 2);
-        assert!(s.files.is_empty());
-        s.open(vec![root.join("one")]);
-        s.sibling(1);
-        assert_eq!(s.folder, Some(root.join("two")));
-        s.parent();
-        assert_eq!(s.folder.as_deref(), Some(root));
-        s.opts.hidden = true;
-        s.rescan();
-        assert_eq!(s.files.len(), 1);
+        let mut state = State::default();
+        state.open(vec![root.to_owned()]);
+        assert_eq!(state.dirs.len(), 2);
+        assert!(state.files.is_empty());
+        state.open(vec![root.join("one")]);
+        state.sibling(1);
+        assert_eq!(state.folder, Some(root.join("two")));
+        state.parent();
+        assert_eq!(state.folder.as_deref(), Some(root));
+        state.opts.hidden = true;
+        state.rescan();
+        assert_eq!(state.files.len(), 1);
         Ok(())
     }
 }

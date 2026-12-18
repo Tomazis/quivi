@@ -23,11 +23,15 @@ impl State {
         let mut paths = Vec::new();
         if let Some(dir) = &self.folder {
             match fs::read_dir(dir) {
-                Ok(entries) => paths.extend(entries.flatten().map(|e| e.path()).filter(|p| {
-                    supported(p) && p.is_file() && browser::visible(p, self.opts.hidden)
-                })),
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    self.message = e.to_string();
+                Ok(entries) => {
+                    paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
+                        supported(path)
+                            && path.is_file()
+                            && browser::visible(path, self.opts.hidden)
+                    }))
+                }
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    self.message = error.to_string();
                     return;
                 }
                 _ => {}
@@ -36,12 +40,13 @@ impl State {
         paths.extend(
             self.files
                 .iter()
-                .filter(|p| {
-                    (self.folder.is_none() || p.parent() != self.folder.as_deref()) && p.is_file()
+                .filter(|path| {
+                    (self.folder.is_none() || path.parent() != self.folder.as_deref())
+                        && path.is_file()
                 })
                 .cloned(),
         );
-        let missing = focus.as_ref().is_some_and(|p| !paths.contains(p));
+        let missing = focus.as_ref().is_some_and(|path| !paths.contains(path));
         self.files = paths;
         self.load_dirs();
         self.player = Default::default();
@@ -63,10 +68,10 @@ impl State {
         if self.files.is_empty() && self.folder.is_none() {
             return;
         }
-        let now = ctx.input(|i| i.time);
+        let now = ctx.input(|input| input.time);
         if now >= self.check_at {
             self.check_at = now + 0.8;
-            if self.current().map_or(true, |p| !p.is_file()) {
+            if self.current().map_or(true, |path| !path.is_file()) {
                 self.rescan()
             }
         }
@@ -112,9 +117,9 @@ impl State {
                         if moving { "Moved to" } else { "Copied to" },
                         target.display()
                     );
-                    self.notice_until = Some(ctx.input(|i| i.time) + 3.);
+                    self.notice_until = Some(ctx.input(|input| input.time) + 3.);
                 }
-                Err(e) => self.message = e.to_string(),
+                Err(error) => self.message = error.to_string(),
             }
         }
     }
@@ -129,8 +134,8 @@ mod tests {
         let first = dir.path().join("1.png");
         let next = dir.path().join("2.png");
         fs::write(&first, b"one")?;
-        let mut s = State::default();
-        s.open(vec![first.clone()]);
+        let mut state = State::default();
+        state.open(vec![first.clone()]);
         fs::write(&next, b"two")?;
         let dest = transfer(&first, out.path(), false)?;
         assert!(first.exists());
@@ -138,14 +143,14 @@ mod tests {
         assert!(transfer(&first, out.path(), true).is_err());
         assert!(first.exists());
         fs::remove_file(first)?;
-        s.rescan();
-        assert_eq!(s.current(), Some(next.clone()));
+        state.rescan();
+        assert_eq!(state.current(), Some(next.clone()));
         transfer(&next, out.path(), true)?;
-        s.rescan();
-        assert!(s.current().is_none());
+        state.rescan();
+        assert!(state.current().is_none());
         fs::write(&next, b"new")?;
-        s.rescan();
-        assert_eq!(s.current(), Some(next));
+        state.rescan();
+        assert_eq!(state.current(), Some(next));
         Ok(())
     }
 }

@@ -40,6 +40,16 @@ pub struct Options {
     pub cache: usize,
     pub hide_files: bool,
     pub spread: bool,
+    pub half_width: bool,
+}
+impl Options {
+    pub fn initial_fit(&self) -> usize {
+        if self.half_width {
+            1
+        } else {
+            self.fit
+        }
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -80,6 +90,7 @@ impl Default for Options {
             cache: 256,
             hide_files: false,
             spread: false,
+            half_width: false,
         }
     }
 }
@@ -117,15 +128,15 @@ fn default_keys() -> BTreeMap<String, String> {
         ("Tab", "File list"),
     ]
     .into_iter()
-    .map(|(k, v)| (k.into(), v.into()))
+    .map(|(shortcut, command)| (shortcut.into(), command.into()))
     .collect()
 }
-pub fn chord(key: Key, m: Modifiers) -> String {
+pub fn chord(key: Key, modifiers: Modifiers) -> String {
     format!(
         "{}{}{}{}",
-        if m.ctrl { "Ctrl+" } else { "" },
-        if m.alt { "Alt+" } else { "" },
-        if m.shift && key != Key::Plus {
+        if modifiers.ctrl { "Ctrl+" } else { "" },
+        if modifiers.alt { "Alt+" } else { "" },
+        if modifiers.shift && key != Key::Plus {
             "Shift+"
         } else {
             ""
@@ -146,27 +157,27 @@ fn path(portable: bool) -> Option<PathBuf> {
 }
 pub fn load() -> Options {
     for portable in [true, false] {
-        if let Some(mut o) = path(portable)
-            .and_then(|p| std::fs::read(p).ok())
-            .and_then(|b| serde_json::from_slice::<Options>(&b).ok())
+        if let Some(mut options) = path(portable)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Options>(&bytes).ok())
         {
-            o.fit = o.fit.min(FIT.len() - 1);
-            o.cache = o.cache.clamp(1, 10000);
-            o.portable = portable;
-            return o;
+            options.fit = options.fit.min(FIT.len() - 1);
+            options.cache = options.cache.clamp(1, 10000);
+            options.portable = portable;
+            return options;
         }
     }
-    let mut o = Options::default();
-    if let Some(p) = preference() {
-        o.zoom_click = std::fs::read_to_string(&p).ok().as_deref() == Some("zoom");
-        if let Some(n) = std::fs::read_to_string(p.with_file_name("canvas-cache.txt"))
+    let mut options = Options::default();
+    if let Some(path) = preference() {
+        options.zoom_click = std::fs::read_to_string(&path).ok().as_deref() == Some("zoom");
+        if let Some(limit) = std::fs::read_to_string(path.with_file_name("canvas-cache.txt"))
             .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
+            .and_then(|text| text.trim().parse::<usize>().ok())
         {
-            o.cache = n.clamp(1, 10000)
+            options.cache = limit.clamp(1, 10000)
         }
     }
-    o
+    options
 }
 impl Options {
     pub fn save(&self) -> Result<()> {
@@ -213,13 +224,13 @@ pub fn tr(lang: usize, label: &str) -> String {
             let mut map = BTreeMap::new();
             let mut key = String::new();
             for line in src.lines() {
-                if let Some(s) = line.strip_prefix("msgid ") {
-                    key = s.trim_matches('"').replace('&', "");
+                if let Some(text) = line.strip_prefix("msgid ") {
+                    key = text.trim_matches('"').replace('&', "");
                 }
-                if let Some(s) = line.strip_prefix("msgstr ") {
-                    let v = s.trim_matches('"').replace('&', "");
-                    if !key.is_empty() && !v.is_empty() {
-                        map.insert(key.clone(), v);
+                if let Some(text) = line.strip_prefix("msgstr ") {
+                    let translation = text.trim_matches('"').replace('&', "");
+                    if !key.is_empty() && !translation.is_empty() {
+                        map.insert(key.clone(), translation);
                     }
                 }
             }
@@ -237,7 +248,7 @@ pub fn tr(lang: usize, label: &str) -> String {
     };
     tables
         .get(lang - 1)
-        .and_then(|m| m.get(key))
+        .and_then(|table| table.get(key))
         .cloned()
         .unwrap_or_else(|| label.into())
 }
@@ -258,14 +269,14 @@ impl State {
             match self.opts.save() {
                 Ok(()) => {
                     if self.saved.portable && !self.opts.portable {
-                        if let Some(p) = path(true) {
-                            if let Err(e) = std::fs::remove_file(p) {
-                                self.message = e.to_string()
+                        if let Some(path) = path(true) {
+                            if let Err(error) = std::fs::remove_file(path) {
+                                self.message = error.to_string()
                             }
                         }
                     }
                 }
-                Err(e) => self.message = format!("Could not save settings. {e}"),
+                Err(error) => self.message = format!("Could not save settings. {error}"),
             }
             self.saved = self.opts.clone();
         }
@@ -276,15 +287,15 @@ impl State {
             return;
         }
         let dialog = &mut self.dialog;
-        let o = dialog.draft.get_or_insert_with(|| self.opts.clone());
-        let lang = o.language;
-        let t = |s: &str| tr(lang, s);
+        let options = dialog.draft.get_or_insert_with(|| self.opts.clone());
+        let lang = options.language;
+        let translate = |text: &str| tr(lang, text);
         let mut apply = false;
         let mut cancel = false;
         Window::new(if lang == 0 {
             "Settings".into()
         } else {
-            t("Options...")
+            translate("Options...")
         })
         .id(Id::new("options"))
         .open(&mut self.settings)
@@ -292,8 +303,11 @@ impl State {
         .default_width(510.)
         .show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (i, label) in ["Viewing", "Keys", "Mouse", "Language"].iter().enumerate() {
-                    if ui.selectable_value(&mut dialog.tab, i, t(label)).clicked() {
+                for (index, label) in ["Viewing", "Keys", "Mouse", "Language"].iter().enumerate() {
+                    if ui
+                        .selectable_value(&mut dialog.tab, index, translate(label))
+                        .clicked()
+                    {
                         dialog.capture = false
                     }
                 }
@@ -306,7 +320,7 @@ impl State {
                     settings_tab(
                         ui,
                         ctx,
-                        o,
+                        options,
                         dialog.tab,
                         &mut dialog.command,
                         &mut dialog.capture,
@@ -314,16 +328,19 @@ impl State {
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                apply = ui.button(t("OK")).clicked();
-                cancel = ui.button(t("Cancel")).clicked();
+                apply = ui.button(translate("OK")).clicked();
+                cancel = ui.button(translate("Cancel")).clicked();
             });
         });
         if apply {
-            let refresh = o.hidden != self.opts.hidden;
-            self.opts = o.clone();
-            self.zoom_click = o.zoom_click;
-            self.canvas_cache.limit = o.cache;
-            self.fit = o.fit;
+            let refresh = options.hidden != self.opts.hidden;
+            if options.fit != self.opts.fit {
+                options.half_width = false;
+            }
+            self.opts = options.clone();
+            self.zoom_click = options.zoom_click;
+            self.canvas_cache.limit = options.cache;
+            self.fit = options.initial_fit();
             self.reset();
             self.player = Default::default();
             if refresh {
@@ -339,79 +356,86 @@ impl State {
 fn settings_tab(
     ui: &mut Ui,
     ctx: &Context,
-    o: &mut Options,
+    options: &mut Options,
     tab: usize,
     command_name: &mut String,
     capture: &mut bool,
 ) {
-    let lang = o.language;
-    let t = |s: &str| tr(lang, s);
+    let lang = options.language;
+    let translate = |text: &str| tr(lang, text);
     match tab {
         0 => {
             ui.horizontal(|ui| {
-                ComboBox::from_label(t("Fit"))
-                    .selected_text(t(FIT[o.fit]))
+                ComboBox::from_label(translate("Fit"))
+                    .selected_text(translate(FIT[options.fit]))
                     .show_ui(ui, |ui| {
-                        for (i, label) in FIT.iter().enumerate() {
-                            ui.selectable_value(&mut o.fit, i, t(label));
+                        for (index, label) in FIT.iter().enumerate() {
+                            ui.selectable_value(&mut options.fit, index, translate(label));
                         }
                     });
-                if o.fit == 4 {
-                    ui.add(DragValue::new(&mut o.width).range(1..=50000).suffix(" px"));
+                if options.fit == 4 {
+                    ui.add(
+                        DragValue::new(&mut options.width)
+                            .range(1..=50000)
+                            .suffix(" px"),
+                    );
                 }
             });
-            ui.label(t("Start directory"));
+            ui.label(translate("Start directory"));
             ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut o.start);
-                if ui.button(t("Browse...")).clicked() {
+                ui.text_edit_singleline(&mut options.start);
+                if ui.button(translate("Browse...")).clicked() {
                     if let Some(dir) = FileDialog::new().pick_folder() {
-                        o.start = dir.display().to_string()
+                        options.start = dir.display().to_string()
                     }
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut o.custom, t("Background color"));
-                if ui.color_edit_button_srgb(&mut o.background).changed() {
-                    o.custom = true
+                ui.checkbox(&mut options.custom, translate("Background color"));
+                if ui.color_edit_button_srgb(&mut options.background).changed() {
+                    options.custom = true
                 }
             });
             ui.separator();
             for (flag, label) in [
-                (&mut o.thumbnails, "Thumbnails"),
-                (&mut o.hidden, "Hidden files"),
-                (&mut o.autoplay, "Play animated images automatically"),
-                (&mut o.hide_bars, "Hide menu and status on full screen"),
+                (&mut options.thumbnails, "Thumbnails"),
+                (&mut options.hidden, "Hidden files"),
+                (&mut options.autoplay, "Play animated images automatically"),
                 (
-                    &mut o.auto_open,
+                    &mut options.hide_bars,
+                    "Hide menu and status on full screen",
+                ),
+                (
+                    &mut options.auto_open,
                     "Open first image of the folder automatically",
                 ),
                 (
-                    &mut o.portable,
+                    &mut options.portable,
                     "Portable mode (save settings inside the program folder)",
                 ),
-                (&mut o.remember, "Remember full screen on close"),
-                (&mut o.rtl, "View images right-to-left"),
+                (&mut options.remember, "Remember full screen on close"),
+                (&mut options.rtl, "View images right-to-left"),
                 (
-                    &mut o.scroll_across,
+                    &mut options.scroll_across,
                     "Scroll pages with the wheel, then across at the edge (Ctrl+wheel to zoom)",
                 ),
-                (&mut o.consume, "Delete placeholders when opening"),
-                (&mut o.single, "Only allow a single placeholder"),
+                (&mut options.consume, "Delete placeholders when opening"),
+                (&mut options.single, "Only allow a single placeholder"),
                 (
-                    &mut o.jump,
+                    &mut options.jump,
                     "Automatically jump to placeholder page on open",
                 ),
             ] {
-                ui.checkbox(flag, t(label));
+                ui.checkbox(flag, translate(label));
             }
             ui.separator();
             ui.strong("Double-click an open image to");
-            ui.radio_value(&mut o.zoom_click, false, "Return to canvas");
-            ui.radio_value(&mut o.zoom_click, true, "Toggle between 2× and fit");
+            ui.radio_value(&mut options.zoom_click, false, "Return to canvas");
+            ui.radio_value(&mut options.zoom_click, true, "Toggle between 2× and fit");
             ui.horizontal(|ui| {
                 ui.strong("Canvas cache");
                 ui.add(
-                    DragValue::new(&mut o.cache)
+                    DragValue::new(&mut options.cache)
                         .range(1..=10000)
                         .suffix(" images"),
                 );
@@ -422,18 +446,18 @@ fn settings_tab(
             if (*command_name).is_empty() {
                 (*command_name) = "Next image".into()
             }
-            ui.strong(t("Commands"));
+            ui.strong(translate("Commands"));
             ScrollArea::vertical()
                 .id_salt("commands")
                 .max_height(190.)
                 .show(ui, |ui| {
                     for &(group, commands) in crate::commands::MENU {
-                        for &command in commands.iter().filter(|c| !c.is_empty()) {
+                        for &command in commands.iter().filter(|command| !command.is_empty()) {
                             if ui
                                 .selectable_value(
                                     &mut (*command_name),
                                     command.into(),
-                                    format!("{}  /  {}", t(group), t(command)),
+                                    format!("{}  /  {}", translate(group), translate(command)),
                                 )
                                 .clicked()
                             {
@@ -444,37 +468,41 @@ fn settings_tab(
                 });
             ui.separator();
             let mut remove = None;
-            for (k, _) in o.keys.iter().filter(|(_, v)| **v == (*command_name)) {
+            for (shortcut, _) in options
+                .keys
+                .iter()
+                .filter(|(_, command)| **command == (*command_name))
+            {
                 ui.horizontal(|ui| {
-                    ui.label(k);
-                    if ui.button(t("Remove")).clicked() {
-                        remove = Some(k.clone())
+                    ui.label(shortcut);
+                    if ui.button(translate("Remove")).clicked() {
+                        remove = Some(shortcut.clone())
                     }
                 });
             }
-            if let Some(k) = remove {
-                o.keys.remove(&k);
+            if let Some(shortcut) = remove {
+                options.keys.remove(&shortcut);
             }
             if ui
                 .button(if *capture {
                     "Press a key…".into()
                 } else {
-                    t("New shortcut")
+                    translate("New shortcut")
                 })
                 .clicked()
             {
                 *capture = true
             }
             if *capture {
-                if let Some(k) = ctx.input(|i| {
-                    i.events.iter().find_map(|e| {
+                if let Some(shortcut) = ctx.input(|input| {
+                    input.events.iter().find_map(|event| {
                         if let Event::Key {
                             key,
                             modifiers,
                             pressed: true,
                             repeat: false,
                             ..
-                        } = e
+                        } = event
                         {
                             Some(chord(*key, *modifiers))
                         } else {
@@ -482,19 +510,19 @@ fn settings_tab(
                         }
                     })
                 }) {
-                    if !matches!(k.as_str(), "Escape" | "Ctrl+C" | "Ctrl+V") {
-                        o.keys.insert(k, (*command_name).clone());
+                    if !matches!(shortcut.as_str(), "Escape" | "Ctrl+C" | "Ctrl+V") {
+                        options.keys.insert(shortcut, (*command_name).clone());
                     }
                     *capture = false;
                 }
             }
             ui.weak("Assigning a shortcut replaces its previous action. Ctrl+C and Ctrl+V are reserved.");
-            if ui.button(t("Reset all to defaults")).clicked() {
-                o.keys = default_keys()
+            if ui.button(translate("Reset all to defaults")).clicked() {
+                options.keys = default_keys()
             }
         }
         2 => {
-            for (i, label) in [
+            for (index, label) in [
                 "Left click",
                 "Middle click",
                 "Right click",
@@ -504,8 +532,8 @@ fn settings_tab(
             .iter()
             .enumerate()
             {
-                ComboBox::from_label(t(label))
-                    .selected_text(t(&o.mouse[i]))
+                ComboBox::from_label(translate(label))
+                    .selected_text(translate(&options.mouse[index]))
                     .show_ui(ui, |ui| {
                         for &action in [
                             "None",
@@ -525,17 +553,21 @@ fn settings_tab(
                         ]
                         .iter()
                         {
-                            if action != "Context menu" || i == 2 {
-                                ui.selectable_value(&mut o.mouse[i], action.into(), t(action));
+                            if action != "Context menu" || index == 2 {
+                                ui.selectable_value(
+                                    &mut options.mouse[index],
+                                    action.into(),
+                                    translate(action),
+                                );
                             }
                         }
                     });
             }
-            ui.checkbox(&mut o.left_pan, "Pan with the left mouse button");
+            ui.checkbox(&mut options.left_pan, "Pan with the left mouse button");
             ui.horizontal(|ui| {
-                ui.label(t("Threshold:"));
+                ui.label(translate("Threshold:"));
                 ui.add(
-                    DragValue::new(&mut o.threshold)
+                    DragValue::new(&mut options.threshold)
                         .range(0.0..=50.)
                         .suffix(" px"),
                 );
@@ -543,8 +575,8 @@ fn settings_tab(
             ui.weak("Ctrl-drag an image to transfer the file. Middle-drag always pans.");
         }
         _ => {
-            for (i, label) in LANG.iter().enumerate() {
-                ui.radio_value(&mut o.language, i, *label);
+            for (index, label) in LANG.iter().enumerate() {
+                ui.radio_value(&mut options.language, index, *label);
             }
             ui.weak("Quivi translations cover classic commands. Untranslated labels use English.");
         }

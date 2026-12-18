@@ -17,13 +17,13 @@ fn frames(path: &Path) -> Result<Option<image::Frames<'static>>> {
         {
             "gif" => Some(GifDecoder::new(reader)?.into_frames()),
             "webp" => {
-                let d = WebPDecoder::new(reader)?;
-                d.has_animation().then(|| d.into_frames())
+                let decoder = WebPDecoder::new(reader)?;
+                decoder.has_animation().then(|| decoder.into_frames())
             }
             "png" | "apng" => {
-                let d = PngDecoder::new(reader)?;
-                if d.is_apng()? {
-                    Some(d.apng()?.into_frames())
+                let decoder = PngDecoder::new(reader)?;
+                if decoder.is_apng()? {
+                    Some(decoder.apng()?.into_frames())
                 } else {
                     None
                 }
@@ -33,7 +33,7 @@ fn frames(path: &Path) -> Result<Option<image::Frames<'static>>> {
     )
 }
 fn stream(path: PathBuf, ctx: Context, tx: mpsc::SyncSender<(ColorImage, f64)>) -> Result<()> {
-    let max = ctx.input(|i| i.max_texture_side.min(8192) as u32);
+    let max = ctx.input(|input| input.max_texture_side.min(8192) as u32);
     loop {
         let Some(seq) = frames(&path)? else {
             return Ok(());
@@ -41,8 +41,8 @@ fn stream(path: PathBuf, ctx: Context, tx: mpsc::SyncSender<(ColorImage, f64)>) 
         let mut count = 0;
         for frame in seq {
             let frame = frame?;
-            let (n, d) = frame.delay().numer_denom_ms();
-            let delay = (n as f64 / d.max(1) as f64 / 1000.).max(0.01);
+            let (numerator, denominator) = frame.delay().numer_denom_ms();
+            let delay = (numerator as f64 / denominator.max(1) as f64 / 1000.).max(0.01);
             let mut im = frame.into_buffer();
             if im.width().max(im.height()) > max {
                 im = image::DynamicImage::ImageRgba8(im)
@@ -80,9 +80,9 @@ impl Player {
         file: Option<&PathBuf>,
         autoplay: bool,
     ) -> Option<TextureId> {
-        let file = file.filter(|p| {
+        let file = file.filter(|path| {
             matches!(
-                p.extension()
+                path.extension()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .to_ascii_lowercase()
@@ -92,26 +92,26 @@ impl Player {
         });
         if self.file.as_ref() != file {
             *self = Self::default();
-            if let Some(p) = file {
+            if let Some(path) = file {
                 self.paused = !autoplay;
-                self.file = Some(p.clone());
-                let p = p.clone();
+                self.file = Some(path.clone());
+                let path = path.clone();
                 let ctx = ctx.clone();
                 let (tx, rx) = mpsc::sync_channel(2);
                 self.rx = Some(rx);
                 std::thread::spawn(move || {
-                    let _ = stream(p, ctx, tx);
+                    let _ = stream(path, ctx, tx);
                 });
             }
         }
         if !self.paused {
-            let now = ctx.input(|i| i.time);
+            let now = ctx.input(|input| input.time);
             if let Some(rx) = &self.rx {
                 if now >= self.due {
                     match rx.try_recv() {
                         Ok((pixels, delay)) => {
-                            if let Some(t) = &mut self.texture {
-                                t.set(pixels, TextureOptions::LINEAR)
+                            if let Some(texture) = &mut self.texture {
+                                texture.set(pixels, TextureOptions::LINEAR)
                             } else {
                                 self.texture = Some(ctx.load_texture(
                                     "animation",
@@ -130,7 +130,7 @@ impl Player {
                 }
             }
         }
-        self.texture.as_ref().map(|t| t.id())
+        self.texture.as_ref().map(|texture| texture.id())
     }
 }
 #[cfg(test)]
@@ -139,8 +139,8 @@ mod tests {
     #[test]
     fn gif_frames_advance() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let p = dir.path().join("test.gif");
-        let mut enc = image::codecs::gif::GifEncoder::new(File::create(&p)?);
+        let path = dir.path().join("test.gif");
+        let mut enc = image::codecs::gif::GifEncoder::new(File::create(&path)?);
         for value in [0, 255] {
             enc.encode_frame(image::Frame::from_parts(
                 image::RgbaImage::from_pixel(2, 2, image::Rgba([value, 0, 0, 255])),
@@ -150,12 +150,12 @@ mod tests {
             ))?
         }
         drop(enc);
-        let f = frames(&p)?.unwrap().collect_frames()?;
-        assert_eq!(f.len(), 2);
-        assert_ne!(f[0].buffer(), f[1].buffer());
-        assert_eq!(f[0].delay().numer_denom_ms(), (90, 1));
+        let decoded = frames(&path)?.unwrap().collect_frames()?;
+        assert_eq!(decoded.len(), 2);
+        assert_ne!(decoded[0].buffer(), decoded[1].buffer());
+        assert_eq!(decoded[0].delay().numer_denom_ms(), (90, 1));
         let (tx, rx) = mpsc::sync_channel(2);
-        let worker = std::thread::spawn(move || stream(p, Context::default(), tx));
+        let worker = std::thread::spawn(move || stream(path, Context::default(), tx));
         let (first, delay) = rx.recv_timeout(Duration::from_secs(2))?;
         assert_eq!(delay, 0.09);
         assert_ne!(

@@ -16,8 +16,8 @@ fn jpeg_aliases_and_webp() -> Result<()> {
     }
     Ok(())
 }
-pub fn decode_file(p: &Path) -> image::ImageResult<image::DynamicImage> {
-    let mut decoder = image::ImageReader::open(p)?
+pub fn decode_file(path: &Path) -> image::ImageResult<image::DynamicImage> {
+    let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -25,15 +25,15 @@ pub fn decode_file(p: &Path) -> image::ImageResult<image::DynamicImage> {
     im.apply_orientation(orientation);
     Ok(im)
 }
-pub fn dimensions(p: &Path) -> image::ImageResult<(u32, u32)> {
-    let mut d = image::ImageReader::open(p)?
+pub fn dimensions(path: &Path) -> image::ImageResult<(u32, u32)> {
+    let mut decoder = image::ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
-    let (w, h) = d.dimensions();
+    let (width, height) = decoder.dimensions();
     use Orientation::*;
-    Ok(match d.orientation() {
-        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => (h, w),
-        _ => (w, h),
+    Ok(match decoder.orientation() {
+        Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) => (height, width),
+        _ => (width, height),
     })
 }
 use eframe::egui::*;
@@ -43,11 +43,11 @@ use std::{
     sync::{mpsc, Arc, Condvar, Mutex},
     thread,
 };
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-pub fn supported(p: &Path) -> bool {
+pub type Result<Output> = std::result::Result<Output, Box<dyn std::error::Error + Send + Sync>>;
+pub fn supported(path: &Path) -> bool {
     matches!(
-        p.extension()
-            .and_then(|x| x.to_str())
+        path.extension()
+            .and_then(|extension| extension.to_str())
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
@@ -82,15 +82,15 @@ pub fn extract(path: &Path) -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path)?)?;
     let mut total = 0;
-    for n in 0..zip.len() {
-        let mut entry = zip.by_index(n)?;
-        if let Some(name) = entry.enclosed_name().filter(|x| supported(x)) {
+    for entry_index in 0..zip.len() {
+        let mut entry = zip.by_index(entry_index)?;
+        if let Some(name) = entry.enclosed_name().filter(|path| supported(path)) {
             total += entry.size();
             if total > 4_000_000_000u64 {
                 return Err("Choose an archive with less than 4 GB of images.".into());
             }
             let path = dir.path().join(format!(
-                "{n}_{}",
+                "{entry_index}_{}",
                 name.file_name().unwrap().to_string_lossy()
             ));
             std::io::copy(&mut entry, &mut std::fs::File::create(path)?)?;
@@ -127,11 +127,11 @@ impl CanvasCache {
         }
     }
     fn priority(&self, path: &Path) -> usize {
-        self.ranks.get(path).map_or(usize::MAX, |&i| {
+        self.ranks.get(path).map_or(usize::MAX, |&index| {
             if self.backward {
-                i
+                index
             } else {
-                usize::MAX - 1 - i
+                usize::MAX - 1 - index
             }
         })
     }
@@ -155,12 +155,12 @@ impl Cache {
         let wake = Arc::new(Condvar::new());
         for _ in 0..3 {
             let ready = wake.clone();
-            let q = queue.clone();
+            let worker_queue = queue.clone();
             let tx = tx.clone();
             let ctx = ctx.clone();
             thread::spawn(move || loop {
                 let job = ready
-                    .wait_while(q.lock().unwrap(), |jobs| jobs.is_empty())
+                    .wait_while(worker_queue.lock().unwrap(), |jobs| jobs.is_empty())
                     .unwrap()
                     .pop();
                 let Some(key) = job else { continue };
@@ -170,7 +170,7 @@ impl Cache {
                         let max = if key.1 {
                             320
                         } else {
-                            ctx.input(|i| i.max_texture_side.min(8192) as u32)
+                            ctx.input(|input| input.max_texture_side.min(8192) as u32)
                         };
                         let im = if im.width().max(im.height()) > max {
                             im.thumbnail(max, max)
@@ -184,7 +184,7 @@ impl Cache {
                         );
                         (ctx.load_texture("photo", img, TextureOptions::LINEAR), size)
                     })
-                    .map_err(|e| e.to_string());
+                    .map_err(|error| error.to_string());
                 if tx.send((key, result)).is_err() {
                     break;
                 }
@@ -209,11 +209,11 @@ impl Cache {
             self.entries.insert(key, (value, self.clock - 1));
         }
     }
-    pub fn get(&mut self, p: &Path, small: bool) -> Option<Loaded> {
-        let key = (p.to_owned(), small);
-        if let Some((v, t)) = self.entries.get_mut(&key) {
-            *t = self.clock;
-            return Some(v.clone());
+    pub fn get(&mut self, path: &Path, small: bool) -> Option<Loaded> {
+        let key = (path.to_owned(), small);
+        if let Some((loaded, last_used)) = self.entries.get_mut(&key) {
+            *last_used = self.clock;
+            return Some(loaded.clone());
         }
         if self.requested.len() < 64 {
             self.requested.push(key)
@@ -222,12 +222,12 @@ impl Cache {
     }
     pub fn finish(&mut self, canvas: Option<&CanvasCache>) {
         let mut queue = self.queue.lock().unwrap();
-        for k in queue.drain(..) {
-            self.busy.remove(&k);
+        for key in queue.drain(..) {
+            self.busy.remove(&key);
         }
-        for k in self.requested.drain(..) {
-            if self.busy.insert(k.clone()) {
-                queue.push(k)
+        for key in self.requested.drain(..) {
+            if self.busy.insert(key.clone()) {
+                queue.push(key)
             }
         }
         queue.reverse();
@@ -239,19 +239,20 @@ impl Cache {
         let mut bytes = 0;
         let mut items = self.entries.iter_mut().collect::<Vec<_>>();
         // Keep visible textures first, then the end of the sorted list we are approaching.
-        items.sort_by_cached_key(|((p, _), (_, t))| {
+        items.sort_by_cached_key(|((path, _), (_, last_used))| {
             (
-                *t != self.clock,
-                canvas.map_or(0, |c| c.priority(p)),
-                std::cmp::Reverse(*t),
+                *last_used != self.clock,
+                canvas.map_or(0, |policy| policy.priority(path)),
+                std::cmp::Reverse(*last_used),
             )
         });
         let mut kept = HashSet::new();
-        for ((path, _), (v, t)) in items {
-            let size = v.as_ref().map_or(0, |(tex, _)| tex.byte_size());
-            let over_limit = canvas.is_some_and(|c| kept.len() >= c.limit && !kept.contains(path));
-            if *t != self.clock && (over_limit || bytes + size > 512 * 1024 * 1024) {
-                *t = 0;
+        for ((path, _), (loaded, last_used)) in items {
+            let size = loaded.as_ref().map_or(0, |(tex, _)| tex.byte_size());
+            let over_limit =
+                canvas.is_some_and(|policy| kept.len() >= policy.limit && !kept.contains(path));
+            if *last_used != self.clock && (over_limit || bytes + size > 512 * 1024 * 1024) {
+                *last_used = 0;
                 continue;
             }
             if canvas.is_some() {
@@ -259,7 +260,7 @@ impl Cache {
             }
             bytes += size;
         }
-        self.entries.retain(|_, (_, t)| *t != 0);
+        self.entries.retain(|_, (_, last_used)| *last_used != 0);
     }
 }
 
@@ -281,46 +282,50 @@ mod canvas_tests {
             ..Default::default()
         };
         let ctx = Context::default();
-        for (i, p) in ["z.png", "m.png", "b.png", "a.png"].into_iter().enumerate() {
-            canvas.ranks.insert(p.into(), i);
+        for (index, path) in ["z.png", "m.png", "b.png", "a.png"].into_iter().enumerate() {
+            canvas.ranks.insert(path.into(), index);
             let tex = ctx.load_texture(
-                p,
+                path,
                 ColorImage::new([2, 2], Color32::WHITE),
                 TextureOptions::LINEAR,
             );
-            cache
-                .entries
-                .insert((p.into(), true), (Ok((tex, Vec2::splat(2.))), 5 - i as u64));
+            cache.entries.insert(
+                (path.into(), true),
+                (Ok((tex, Vec2::splat(2.))), 5 - index as u64),
+            );
         }
         (cache, canvas)
     }
     #[test]
     fn forward_evicts_first_in_sort_order_and_counts_file_once() {
-        let (mut c, mut policy) = fixture();
-        let other = c.entries[&("a.png".into(), true)].clone();
-        c.entries.insert(("a.png".into(), false), other);
+        let (mut cache, mut policy) = fixture();
+        let other = cache.entries[&("a.png".into(), true)].clone();
+        cache.entries.insert(("a.png".into(), false), other);
         policy.pan(vec2(0., -15.));
-        c.trim(Some(&policy));
-        assert_eq!(c.entries.len(), 3);
-        assert!(c.entries.keys().all(|(p, _)| policy.ranks[p] >= 2));
+        cache.trim(Some(&policy));
+        assert_eq!(cache.entries.len(), 3);
+        assert!(cache
+            .entries
+            .keys()
+            .all(|(path, _)| policy.ranks[path] >= 2));
     }
     #[test]
     fn backward_evicts_last_and_protects_visible_images() {
-        let (mut c, mut policy) = fixture();
+        let (mut cache, mut policy) = fixture();
         policy.pan(vec2(16., 0.));
         policy.pan(Vec2::ZERO);
-        c.get(Path::new("a.png"), true);
-        c.trim(Some(&policy));
-        assert_eq!(c.entries.len(), 2);
-        assert!(c.entries.contains_key(&("z.png".into(), true)));
-        assert!(c.entries.contains_key(&("a.png".into(), true)));
+        cache.get(Path::new("a.png"), true);
+        cache.trim(Some(&policy));
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.entries.contains_key(&("z.png".into(), true)));
+        assert!(cache.entries.contains_key(&("a.png".into(), true)));
         policy.limit = 1;
-        c.get(Path::new("z.png"), true);
-        c.trim(Some(&policy));
-        assert_eq!(c.entries.len(), 2);
-        c.begin();
-        c.get(Path::new("z.png"), true);
-        c.trim(Some(&policy));
-        assert_eq!(c.entries.len(), 1);
+        cache.get(Path::new("z.png"), true);
+        cache.trim(Some(&policy));
+        assert_eq!(cache.entries.len(), 2);
+        cache.begin();
+        cache.get(Path::new("z.png"), true);
+        cache.trim(Some(&policy));
+        assert_eq!(cache.entries.len(), 1);
     }
 }
