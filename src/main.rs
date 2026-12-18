@@ -577,8 +577,6 @@ impl eframe::App for Viewer {
                     if item(ui, "Next image", "Right") {
                         next = true
                     }
-                    ui.separator();
-                    s.sort_controls(ui);
                 });
                 ui.menu_button("View", |ui| {
                     if item(ui, if s.board { "Single image" } else { "Canvas" }, "C") {
