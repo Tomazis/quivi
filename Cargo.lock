@@ -2456,6 +2456,7 @@ dependencies = [
 name = "quivi"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "drag",
  "eframe",
  "image",

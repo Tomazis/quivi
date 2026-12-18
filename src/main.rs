@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod images;
 mod layout;
+mod library;
+mod search;
 use layout::*;
 mod meta;
 use eframe::egui::*;
@@ -50,6 +52,10 @@ struct Viewer {
 #[derive(Default)]
 struct State {
     files: Vec<PathBuf>,
+    sort: library::Sort,
+    descending: bool,
+    clips: Vec<tempfile::TempDir>,
+    search: search::Search,
     index: usize,
     board: bool,
     camera: Option<(usize, f32, Vec2)>,
@@ -136,6 +142,7 @@ impl State {
             ui.label("Open a folder to browse its images.");
             return;
         }
+        self.sort_controls(ui);
         ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
         let row = 28.;
         let stride = row + ui.spacing().item_spacing.y;
@@ -244,21 +251,17 @@ impl State {
             .flatten()
             .map(|e| e.path())
             .collect();
-
-            paths.sort_by(|a, b| natord::compare_ignore_case(&name(a), &name(b)));
         }
         paths.retain(|p| supported(p) && p.is_file());
         if paths.is_empty() {
             self.message = "No supported images found. Open another folder.".into();
             return;
         }
-        self.index = paths
-            .iter()
-            .position(|p| p.file_name() == first.file_name())
-            .unwrap_or(0);
         self.camera = None;
         self.reveal = true;
         self.files = paths;
+        self.search = search::Search::default();
+        self.reorder(Some(first));
         self.file_size = None;
         self.reset();
         self.loaded = None;
@@ -393,7 +396,9 @@ impl eframe::App for Viewer {
         s.sources.clear();
         if s.notice_until.is_some_and(|t| ctx.input(|i| i.time) >= t) {
             s.notice_until = None;
-            if s.message.starts_with("Saved to ") {
+            if s.message.starts_with("Saved to ")
+                || matches!(s.message.as_str(), "Image pasted" | "Image copied")
+            {
                 s.message.clear()
             }
         }
@@ -415,7 +420,11 @@ impl eframe::App for Viewer {
         let key = |k| ctx.input(|i| i.key_pressed(k));
         let mut next = key(Key::ArrowRight) || key(Key::Space);
         let mut prev = key(Key::ArrowLeft);
-        let mut toggle = key(Key::C);
+        let mut toggle = key(Key::C) && ctx.input(|i| !i.modifiers.command);
+        let mut copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)))
+            && !ctx.wants_keyboard_input();
+        // egui-winit consumes Ctrl+V presses even when the clipboard has no text.
+        let mut paste=ctx.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{key:Key::V,pressed:false,modifiers,..} if modifiers.command)))&&!ctx.wants_keyboard_input();
         let mut fullscreen = key(Key::F11);
         if key(Key::M) {
             s.info = !s.info
@@ -453,6 +462,26 @@ impl eframe::App for Viewer {
                     }
                 }
                 ui.separator();
+                copy |= ui
+                    .add_enabled(!s.files.is_empty(), Button::new("Copy"))
+                    .on_hover_text("Copy full image (Ctrl+C)")
+                    .clicked();
+                paste |= ui
+                    .button("Paste")
+                    .on_hover_text("Paste image or files (Ctrl+V)")
+                    .clicked();
+                ui.add_enabled_ui(!s.files.is_empty(), |ui| {
+                    ui.menu_button("Find", |ui| {
+                        if ui.button("Find similar").clicked() {
+                            s.find(ctx, true);
+                            ui.close_menu()
+                        }
+                        if ui.button("Find duplicates").clicked() {
+                            s.find(ctx, false);
+                            ui.close_menu()
+                        }
+                    });
+                });
                 prev |= ui
                     .button("◀")
                     .on_hover_text("Previous image (Left)")
@@ -513,6 +542,9 @@ impl eframe::App for Viewer {
             });
             ui.add_space(4.);
         });
+        if paste {
+            s.clipboard_action(ctx, true)
+        }
         if fullscreen {
             s.full = !s.full;
             ctx.send_viewport_cmd(ViewportCommand::Fullscreen(s.full))
@@ -765,6 +797,18 @@ impl eframe::App for Viewer {
                             }
                             ui.close_menu()
                         }
+                        if ui.button("Find similar").clicked() {
+                            s.find(ctx, true);
+                            ui.close_menu()
+                        }
+                        if ui.button("Copy image").clicked() {
+                            copy = true;
+                            ui.close_menu()
+                        }
+                        if ui.button("Paste image").clicked() {
+                            s.clipboard_action(ctx, true);
+                            ui.close_menu()
+                        }
                         if ui.button("Copy file path").clicked() {
                             ui.ctx().copy_text(s.files[s.index].display().to_string());
                             ui.close_menu()
@@ -801,6 +845,16 @@ impl eframe::App for Viewer {
                     }
                 }
             });
+        s.results(ctx, cache);
+        if copy
+            && !ctx.output(|o| {
+                o.commands
+                    .iter()
+                    .any(|c| matches!(c, OutputCommand::CopyText(_)))
+            })
+        {
+            s.clipboard_action(ctx, false)
+        }
         cache.finish();
     }
 }
