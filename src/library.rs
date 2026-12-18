@@ -94,7 +94,11 @@ impl State {
             }
         });
         if old != (self.sort, self.descending) {
-            self.reorder(self.current())
+            if self.folder.is_some() {
+                self.restart_scan(false)
+            } else {
+                self.reorder(self.current())
+            }
         }
     }
     fn import_pixels(&mut self, img: ImageData<'_>) -> Result<PathBuf> {
@@ -125,9 +129,27 @@ impl State {
         }
         let focus = paths[0].clone();
         for path in paths {
+            if self
+                .folder
+                .as_deref()
+                .is_some_and(|dir| path.parent() != Some(dir))
+                && !self.folder_load.extras.contains(&path)
+            {
+                self.folder_load.extras.push(path.clone());
+            }
             if !self.files.contains(&path) {
                 self.files.push(path)
             }
+        }
+        if self.folder.is_some() {
+            self.select(
+                self.files
+                    .iter()
+                    .position(|path| path == &focus)
+                    .unwrap_or(0),
+            );
+            self.start_scan(None, false, false);
+            return Ok(());
         }
         self.reorder(Some(focus));
         self.search = search::Search::default();

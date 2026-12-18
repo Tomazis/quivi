@@ -7,54 +7,13 @@ pub fn visible(path: &Path, hidden: bool) -> bool {
                 .metadata()
                 .is_ok_and(|metadata| metadata.file_attributes() & 2 == 0))
 }
-fn children(dir: &Path, hidden: bool) -> Vec<PathBuf> {
-    let mut list = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry.file_type().is_ok_and(|kind| {
-                kind.is_dir() || (kind.is_file() && archives::supported_archive(&entry.path()))
-            })
-        })
-        .map(|entry| entry.path())
-        .filter(|path| visible(path, hidden))
-        .collect::<Vec<_>>();
-    list.sort_by(|left, right| natord::compare_ignore_case(&name(left), &name(right)));
-    list
-}
 impl State {
-    pub fn load_dirs(&mut self) {
-        self.dirs = self
-            .folder
-            .as_deref()
-            .map(|dir| children(dir, self.opts.hidden))
-            .unwrap_or_default();
-        self.selected_dir = self
-            .selected_dir
-            .take()
-            .filter(|path| self.dirs.contains(path));
-    }
     pub fn parent(&mut self) {
         if let Some(old) = self.location().cloned() {
             if let Some(dir) = old.parent() {
                 self.open(vec![dir.to_owned()]);
-                if self.dirs.contains(&old) {
-                    self.manager
-                        .selection
-                        .click(&old, &self.dirs, &self.files, Modifiers::NONE);
-                    self.selected_dir = Some(old);
-                }
+                self.folder_load.parent_selection = Some(old);
             }
-        }
-    }
-    pub fn sibling(&mut self, delta: isize) {
-        let Some(dir) = self.location() else { return };
-        let Some(parent) = dir.parent() else { return };
-        let dirs = children(parent, self.opts.hidden);
-        if let Some(index) = dirs.iter().position(|path| path == dir) {
-            let next = (index as isize + delta).rem_euclid(dirs.len() as isize);
-            self.open(vec![dirs[next as usize].clone()])
         }
     }
     fn select_entry(&mut self, path: PathBuf, modifiers: Modifiers, reveal: bool) {
@@ -254,6 +213,12 @@ impl State {
             ui.ctx().request_repaint();
             return;
         }
+        if self.folder.is_some() || !self.files.is_empty() {
+            self.sort_controls(ui);
+        }
+        if self.files.is_empty() && self.folder_load.scanning() {
+            return;
+        }
         if self.files.is_empty() {
             ui.label(if self.folder.is_some() {
                 local("No images in this folder.")
@@ -261,19 +226,24 @@ impl State {
                 local("Open a folder to browse its images.")
             });
         } else {
-            self.sort_controls(ui);
             ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
             let row = if self.opts.thumbnails { 68. } else { 28. };
             let stride = row + ui.spacing().item_spacing.y;
             let mut area = ScrollArea::vertical()
                 .id_salt("files-scroll")
                 .auto_shrink([false, false]);
+            let maximum = (stride * self.files.len() as f32
+                - ui.spacing().item_spacing.y
+                - ui.available_height())
+            .max(0.);
             if std::mem::take(&mut self.reveal) {
                 area = area.vertical_scroll_offset(
                     ((self.index as f32 + 0.5) * stride - ui.available_height() / 2.).max(0.),
                 )
+            } else if self.folder_load.scroll.follow(self.files.len()) {
+                area = area.vertical_scroll_offset(maximum);
             }
-            area.show_rows(ui, row, self.files.len(), |ui, range| {
+            let output = area.show_rows(ui, row, self.files.len(), |ui, range| {
                 for index in range {
                     let path = &self.files[index];
                     let (rect, response) = ui.allocate_exact_size(
@@ -328,6 +298,11 @@ impl State {
                     }
                 }
             });
+            self.folder_load.scroll.observe(
+                self.files.len(),
+                output.state.offset.y,
+                output.content_size.y - output.inner_rect.height(),
+            );
         }
         if let Some((path, secondary, mut modifiers)) = clicked {
             if !(secondary && self.manager.selection.paths.contains(&path)) {
@@ -367,12 +342,16 @@ mod tests {
         std::fs::write(root.join(".hidden.jpg"), [])?;
         let mut state = State::default();
         state.open(vec![root.to_owned()]);
+        state.finish_scan()?;
         assert_eq!(state.dirs.len(), 2);
         assert!(state.files.is_empty());
         state.open(vec![root.join("one")]);
+        state.finish_scan()?;
         state.sibling(1);
+        state.finish_scan()?;
         assert_eq!(state.folder, Some(root.join("two")));
         state.parent();
+        state.finish_scan()?;
         assert_eq!(state.folder.as_deref(), Some(root));
         assert_eq!(state.selected_paths(), vec![root.join("two")]);
         state.command("Delete", &Context::default());
@@ -380,6 +359,7 @@ mod tests {
         state.manager.deletion.clear();
         state.opts.hidden = true;
         state.rescan();
+        state.finish_scan()?;
         assert_eq!(state.files.len(), 1);
         Ok(())
     }

@@ -151,6 +151,7 @@ pub struct Search {
 }
 impl State {
     pub fn find(&mut self, ctx: &Context, similar: bool) {
+        self.finish_batches();
         let files = self.files.clone();
         let target = if similar { self.current() } else { None };
         let (tx, rx) = mpsc::channel();

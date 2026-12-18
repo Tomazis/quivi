@@ -30,6 +30,8 @@ To update, close Quivi and run the new installer. To uninstall, use Windows Sett
 
 The canvas toolbar fades when the pointer leaves it. Use **View → Canvas toolbar** to hide it. For a single scan containing two pages, use **View → Fit half of wide pages**. Reading options include right-to-left navigation, bookmarks, and scaling without enlarging small images.
 
+Folders are scanned and sorted in the background. The counter shows how many images were found, then how many are still being added or decoded for the current view. The canvas keeps images in place as the list grows. Scroll to the bottom to follow new entries, or scroll up to keep your place. Changing folders cancels the previous scan.
+
 ## Organize and edit
 
 - Browse folders and archives, toggle hidden items and thumbnails, and sort by name, size, or modification date.

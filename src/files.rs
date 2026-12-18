@@ -18,37 +18,16 @@ pub fn transfer(source: &Path, dir: &Path, moving: bool) -> Result<PathBuf> {
 }
 impl State {
     pub fn rescan(&mut self) {
+        if self.folder.is_some() {
+            self.restart_scan(true);
+            return;
+        }
         let focus = self.current();
         let old = self.index;
-        let mut paths = Vec::new();
-        if let Some(dir) = &self.folder {
-            match fs::read_dir(dir) {
-                Ok(entries) => {
-                    paths.extend(entries.flatten().map(|entry| entry.path()).filter(|path| {
-                        supported(path)
-                            && path.is_file()
-                            && browser::visible(path, self.opts.hidden)
-                    }))
-                }
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    self.message = error.to_string();
-                    return;
-                }
-                _ => {}
-            }
-        }
-        paths.extend(
-            self.files
-                .iter()
-                .filter(|path| {
-                    (self.folder.is_none() || path.parent() != self.folder.as_deref())
-                        && path.is_file()
-                })
-                .cloned(),
-        );
-        let missing = focus.as_ref().is_some_and(|path| !paths.contains(path));
-        self.files = paths;
-        self.load_dirs();
+        self.files.retain(|path| path.is_file());
+        let missing = focus
+            .as_ref()
+            .is_some_and(|path| !self.files.contains(path));
         self.manager
             .selection
             .paths
@@ -72,7 +51,10 @@ impl State {
         }
     }
     pub fn watch(&mut self, ctx: &Context) {
-        if self.files.is_empty() && self.folder.is_none() {
+        if self.folder_load.active()
+            || self.loading.is_some()
+            || (self.files.is_empty() && self.folder.is_none())
+        {
             return;
         }
         let now = ctx.input(|input| input.time);
@@ -80,7 +62,15 @@ impl State {
             self.check_at = now + 0.8;
             if self.archive.as_ref().is_some_and(|path| !path.is_file()) {
                 self.parent()
-            } else if self.current().map_or(true, |path| !path.is_file()) {
+            } else if self.current().map_or_else(
+                || {
+                    self.folder
+                        .as_ref()
+                        .and_then(|dir| dir.metadata().ok()?.modified().ok())
+                        != self.folder_load.modified
+                },
+                |path| !path.is_file(),
+            ) {
                 self.rescan()
             }
         }
@@ -150,6 +140,7 @@ mod tests {
         fs::write(&first, b"one")?;
         let mut state = State::default();
         state.open(vec![first.clone()]);
+        state.finish_scan()?;
         fs::write(&next, b"two")?;
         let dest = transfer(&first, out.path(), false)?;
         assert!(first.exists());
@@ -158,12 +149,15 @@ mod tests {
         assert!(first.exists());
         fs::remove_file(first)?;
         state.rescan();
+        state.finish_scan()?;
         assert_eq!(state.current(), Some(next.clone()));
         transfer(&next, out.path(), true)?;
         state.rescan();
+        state.finish_scan()?;
         assert!(state.current().is_none());
         fs::write(&next, b"new")?;
         state.rescan();
+        state.finish_scan()?;
         assert_eq!(state.current(), Some(next));
         Ok(())
     }

@@ -136,12 +136,15 @@ impl CanvasCache {
         })
     }
 }
+use std::sync::atomic::{AtomicU64, Ordering};
 pub struct Cache {
+    generation: Arc<AtomicU64>,
+    missing: HashSet<PathBuf>,
     wake: Arc<Condvar>,
     entries: HashMap<Key, (Loaded, u64)>,
-    queue: Arc<Mutex<Vec<Key>>>,
+    queue: Arc<Mutex<Vec<(u64, Key)>>>,
     busy: HashSet<Key>,
-    rx: mpsc::Receiver<(Key, Loaded)>,
+    rx: mpsc::Receiver<(u64, Key, Loaded)>,
     clock: u64,
     requested: Vec<Key>,
 }
@@ -151,10 +154,12 @@ impl Cache {
     }
     pub fn new(ctx: Context) -> Self {
         let (tx, rx) = mpsc::channel();
-        let queue = Arc::new(Mutex::new(Vec::<Key>::new()));
+        let generation = Arc::new(AtomicU64::new(0));
+        let queue = Arc::new(Mutex::new(Vec::<(u64, Key)>::new()));
         let wake = Arc::new(Condvar::new());
         for _ in 0..3 {
             let ready = wake.clone();
+            let current = generation.clone();
             let worker_queue = queue.clone();
             let tx = tx.clone();
             let ctx = ctx.clone();
@@ -163,8 +168,15 @@ impl Cache {
                     .wait_while(worker_queue.lock().unwrap(), |jobs| jobs.is_empty())
                     .unwrap()
                     .pop();
-                let Some(key) = job else { continue };
-                let result = decode_file(&key.0)
+                let Some((ticket, key)) = job else { continue };
+                if ticket != current.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let decoded = decode_file(&key.0);
+                if ticket != current.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let result = decoded
                     .map(|im| {
                         let size = vec2(im.width() as f32, im.height() as f32);
                         let max = if key.1 {
@@ -185,13 +197,15 @@ impl Cache {
                         (ctx.load_texture("photo", img, TextureOptions::LINEAR), size)
                     })
                     .map_err(|error| error.to_string());
-                if tx.send((key, result)).is_err() {
+                if tx.send((ticket, key, result)).is_err() {
                     break;
                 }
                 ctx.request_repaint();
             });
         }
         Self {
+            generation,
+            missing: Default::default(),
             wake,
             queue,
             rx,
@@ -203,7 +217,11 @@ impl Cache {
     }
     pub fn begin(&mut self) {
         self.clock += 1;
-        while let Ok((key, value)) = self.rx.try_recv() {
+        self.missing.clear();
+        while let Ok((ticket, key, value)) = self.rx.try_recv() {
+            if ticket != self.generation.load(Ordering::Relaxed) {
+                continue;
+            }
             self.busy.remove(&key);
             // A completed job may already be off screen. Only get() pins a texture.
             self.entries.insert(key, (value, self.clock - 1));
@@ -215,19 +233,29 @@ impl Cache {
             *last_used = self.clock;
             return Some(loaded.clone());
         }
+        self.missing.insert(path.to_owned());
         if self.requested.len() < 64 {
             self.requested.push(key)
         }
         None
     }
+    pub fn cancel_pending(&mut self) {
+        self.generation.fetch_add(1, Ordering::Relaxed);
+        self.queue.lock().unwrap().clear();
+        self.busy.clear();
+        self.requested.clear();
+    }
+    pub fn missing_count(&self) -> usize {
+        self.missing.len()
+    }
     pub fn finish(&mut self, canvas: Option<&CanvasCache>) {
         let mut queue = self.queue.lock().unwrap();
-        for key in queue.drain(..) {
+        for (_, key) in queue.drain(..) {
             self.busy.remove(&key);
         }
         for key in self.requested.drain(..) {
             if self.busy.insert(key.clone()) {
-                queue.push(key)
+                queue.push((self.generation.load(Ordering::Relaxed), key))
             }
         }
         queue.reverse();
@@ -267,8 +295,30 @@ impl Cache {
 #[cfg(test)]
 mod canvas_tests {
     use super::*;
+    #[test]
+    fn old_decode_results_do_not_repopulate_the_cache() {
+        let (mut cache, _) = fixture();
+        let (sender, receiver) = mpsc::channel();
+        cache.rx = receiver;
+        let key = (PathBuf::from("obsolete.png"), true);
+        cache.get(&key.0, true);
+        cache.get(&key.0, false);
+        assert_eq!(cache.missing_count(), 1);
+        cache.finish(None);
+        assert!(!cache.queue.lock().unwrap().is_empty());
+        cache.cancel_pending();
+        assert!(cache.queue.lock().unwrap().is_empty());
+        sender
+            .send((0, key.clone(), Err("Old folder".into())))
+            .unwrap();
+        cache.begin();
+        assert!(!cache.entries.contains_key(&key));
+        assert_eq!(cache.missing_count(), 0);
+    }
     fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {
+            generation: Default::default(),
+            missing: Default::default(),
             wake: Default::default(),
             entries: HashMap::new(),
             queue: Default::default(),

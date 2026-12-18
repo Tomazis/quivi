@@ -213,7 +213,16 @@ impl State {
                 if let Some(parent) = self.folder.as_ref().filter(|_| self.archive.is_none()) {
                     match create_folder(parent, &value) {
                         Ok(created) => {
-                            self.load_dirs();
+                            if browser::visible(&created, self.opts.hidden) {
+                                if self.folder_load.scanning() {
+                                    self.folder_load.added_dirs.push(created.clone());
+                                }
+                                let position = self.dirs.partition_point(|entry| {
+                                    natord::compare_ignore_case(&name(entry), &name(&created))
+                                        .is_lt()
+                                });
+                                self.dirs.insert(position, created.clone());
+                            }
                             self.clear_selection();
                             if self.dirs.contains(&created) {
                                 self.manager.selection.click(

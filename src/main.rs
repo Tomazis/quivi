@@ -4,6 +4,7 @@ mod browser;
 mod canvas_tools;
 mod commands;
 mod files;
+mod folder_load;
 mod icons;
 mod images;
 mod management;
@@ -95,6 +96,7 @@ struct State {
     updates: updates::Updates,
     files: Vec<PathBuf>,
     folder: Option<PathBuf>,
+    folder_load: folder_load::FolderLoad,
     hide_files: bool,
     pending: Option<(PathBuf, PathBuf)>,
     check_at: f64,
@@ -229,7 +231,7 @@ impl State {
         self.center_board()
     }
     fn center_board(&mut self) {
-        let file_count = self.files.len();
+        let file_count = self.grid_count();
         if self.board && file_count > 0 {
             let cols = (file_count as f32).sqrt().ceil() as usize;
             self.pan = vec2(
@@ -278,6 +280,7 @@ impl State {
             first = parent.to_owned();
         }
         if archives::supported_archive(&first) && first.is_file() {
+            self.folder_load.stop_scan();
             self.loading = Some(archives::Job::start(first, page));
             return;
         }
@@ -286,71 +289,57 @@ impl State {
     fn open_entries(
         &mut self,
         mut paths: Vec<PathBuf>,
-        mut first: PathBuf,
+        first: PathBuf,
         archive: Option<PathBuf>,
         page: Option<std::ffi::OsString>,
     ) {
-        let mut folder = None;
-        let opening_dir = first.is_dir();
-        if paths.len() == 1 {
-            let dir = if first.is_dir() {
-                first.as_path()
-            } else {
-                first.parent().unwrap_or(Path::new("."))
-            };
-            folder = Some(dir.to_path_buf());
-            let entries = match std::fs::read_dir(dir) {
-                Ok(entries) => entries,
-                Err(error) => {
-                    self.message = error.to_string();
-                    return;
-                }
-            };
-            paths = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path == &first || browser::visible(path, self.opts.hidden))
-                .collect();
+        let single = paths.len() == 1;
+        let opening_dir = single && first.is_dir();
+        if !single {
+            paths.retain(|path| supported(path) && path.is_file());
+            if paths.is_empty() {
+                self.message = "No supported images found.".into();
+                return;
+            }
         }
-        paths.retain(|path| supported(path) && path.is_file());
-        if paths.is_empty() && folder.is_none() {
-            self.message = "No supported images found. Open another folder.".into();
-            return;
-        }
+        self.folder_load = Default::default();
+        self.folder_load.changed = true;
         self.camera = None;
         self.reveal = true;
         self.clear_selection();
         self.archive = archive;
-        self.folder = folder;
-        self.files = paths;
-        self.load_dirs();
         self.rotation = 0;
         self.fit = self.opts.initial_fit();
-        if let Some(filename) = page {
-            let target = first.join(filename);
-            if self.files.contains(&target) {
-                first = target
-            }
-        } else if opening_dir && self.opts.jump {
-            if let Some(mark) = self
-                .files
-                .iter()
-                .find(|path| self.opts.marks.contains(&self.persisted_path(path)))
-            {
-                first = mark.clone()
-            }
-        }
-        self.waiting = opening_dir && !self.opts.auto_open && first.is_dir();
-        if self.opts.consume {
-            let key = self.persisted_path(&first);
-            self.opts.marks.retain(|mark| mark != &key)
-        }
+        self.waiting = false;
+        self.index = 0;
         self.search = search::Search::default();
-        self.reorder(Some(first));
+        self.sources.clear();
+        self.drag_origin = None;
+        self.files.clear();
+        self.dirs.clear();
+        self.canvas_cache.ranks.clear();
         self.file_size = None;
-        self.reset();
+        self.status_size = None;
         self.loaded = None;
-        self.message.clear()
+        self.message.clear();
+        self.reset();
+        if single {
+            let target = if opening_dir {
+                page.map(|page| first.join(page))
+            } else {
+                Some(first.clone())
+            };
+            self.folder = if opening_dir {
+                Some(first)
+            } else {
+                first.parent().map(Path::to_owned)
+            };
+            self.start_scan(target, true, false);
+        } else {
+            self.folder = None;
+            self.files = paths;
+            self.reorder(Some(first));
+        }
     }
     fn add(&mut self, path: PathBuf) {
         match Piece::new(path) {
@@ -447,6 +436,9 @@ impl eframe::App for Viewer {
         state.appearance(ctx);
         cache.begin();
         state.archive_progress(ctx);
+        if state.loading.is_none() {
+            state.poll_scan(ctx);
+        }
         state.watch(ctx);
         if state.loading.is_none()
             && !state.manager.modal()
@@ -725,6 +717,7 @@ impl eframe::App for Viewer {
                 Color32::from_gray(237)
             }
         };
+        let progress_rect = ctx.available_rect();
         CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
             .show(ctx, |ui| {
@@ -736,6 +729,9 @@ impl eframe::App for Viewer {
                 }
                 state.idle_pointer(ctx, response.hovered());
                 let paint = ui.painter();
+                if file_count == 0 && state.folder_load.scanning() {
+                    return;
+                }
                 if file_count == 0 || state.waiting {
                     paint.text(
                         view.center(),
@@ -868,10 +864,11 @@ impl eframe::App for Viewer {
                     }
                 }
                 let center = view.center() + state.pan;
-                let cols = (file_count as f32).sqrt().ceil() as usize;
+                let grid_count = state.grid_count();
+                let cols = (grid_count as f32).sqrt().ceil() as usize;
                 let step = 260. * state.zoom;
                 let origin =
-                    center - vec2(cols as f32, file_count.div_ceil(cols) as f32) * step * 0.5;
+                    center - vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step * 0.5;
                 let mut chosen = None;
                 let mut over = None;
 
@@ -1094,6 +1091,16 @@ impl eframe::App for Viewer {
         }
         state.opts.hide_files = state.hide_files;
         state.persist();
+        if std::mem::take(&mut state.folder_load.changed) {
+            cache.cancel_pending();
+            ctx.request_repaint();
+        }
+        state
+            .folder_load
+            .badge(ctx, progress_rect, cache.missing_count());
+        if state.folder_load.active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
         cache.finish(state.board.then_some(&state.canvas_cache));
     }
 }

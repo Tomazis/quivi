@@ -115,6 +115,7 @@ fn archive_bookmarks_survive_reopening() -> Result<()> {
     reopened.wait_for_archive()?;
     assert_eq!(reopened.index, 1);
     reopened.parent();
+    reopened.finish_scan()?;
     assert!(reopened.dirs.contains(&archive));
     Ok(())
 }
@@ -169,7 +170,7 @@ impl State {
             .receiver
             .recv_timeout(std::time::Duration::from_secs(8))??;
         self.complete_archive(job, directory);
-        Ok(())
+        self.finish_scan()
     }
     pub fn archive_progress(&mut self, ctx: &Context) {
         let Some(job) = self.loading.take() else {

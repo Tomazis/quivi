@@ -159,6 +159,7 @@ impl State {
                 self.manager.folder_name = Some(String::new())
             }
             "Select all" => {
+                self.finish_batches();
                 self.manager.selection.paths =
                     self.dirs.iter().chain(&self.files).cloned().collect();
                 self.manager.selection.active = true;

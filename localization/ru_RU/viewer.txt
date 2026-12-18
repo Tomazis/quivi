@@ -142,3 +142,6 @@ Double-click a canvas image to open it. Click × to return.=Дважды щёл�
 Use View for thumbnails, hidden files, animation and two-page spreads.=В меню «Вид» доступны миниатюры, скрытые файлы, анимация и развороты.
 Combine & split accepts images from Files and Canvas.=Для склейки и разделения перетаскивайте изображения из списка или с холста.
 Move archive to last folder=Переместить архив в последнюю папку
+Found=Найдено
+Sorting=Сортировка
+Remaining=Осталось
