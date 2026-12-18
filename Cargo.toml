@@ -1,0 +1,17 @@
+[package]
+name="quivi"
+version="0.1.0"
+edition="2021"
+[dependencies]
+eframe={version="0.31",default-features=false,features=["glow","default_fonts"]}
+image={version="0.25",default-features=false,features=["png","jpeg","webp","bmp","gif","tiff","ico","tga"]}
+rfd="0.15"
+drag="2"
+serde_json="1"
+png="0.17"
+kamadak-exif="0.6"
+zip={version="2",default-features=false,features=["deflate"]}
+tempfile="3"
+natord="1"
+[profile.release]
+opt-level=2
