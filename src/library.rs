@@ -48,7 +48,7 @@ impl State {
         let old = (self.sort, self.descending);
         ui.horizontal(|ui| {
             ComboBox::from_id_salt("sort")
-                .width((ui.available_width() - 40.).max(95.))
+                .width((ui.available_width() - 40.).clamp(95., 230.))
                 .selected_text(self.sort.title())
                 .show_ui(ui, |ui| {
                     for mode in [Sort::Name, Sort::Modified, Sort::Size] {
@@ -60,8 +60,15 @@ impl State {
                         }
                     }
                 });
-            if ui
-                .button(if self.descending { "▼" } else { "▲" })
+            let arrow = ui.add_sized([27., 24.], Button::new(""));
+            let c = arrow.rect.center();
+            let dy = if self.descending { 3. } else { -3. };
+            ui.painter().add(Shape::convex_polygon(
+                vec![c + vec2(-5., -dy), c + vec2(5., -dy), c + vec2(0., dy)],
+                ui.visuals().text_color(),
+                Stroke::NONE,
+            ));
+            if arrow
                 .on_hover_text(if self.descending {
                     "Descending · click to reverse"
                 } else {

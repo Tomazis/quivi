@@ -109,6 +109,13 @@ pub fn export(items: &[Piece], dest: &Path, parts: bool) -> Result<()> {
     Ok(())
 }
 impl LayoutEditor {
+    pub fn relocate(&mut self, from: &Path, to: &Path) {
+        for p in &mut self.items {
+            if p.path == from {
+                p.path = to.to_owned()
+            }
+        }
+    }
     pub fn add(&mut self, mut p: Piece) {
         if !self.items.is_empty() {
             p.at = bounds(&self.items).right_top()
@@ -145,7 +152,7 @@ impl LayoutEditor {
     }
     pub fn show(&mut self, ui: &mut Ui, cache: &mut Cache, busy: bool) -> Option<(PathBuf, bool)> {
         let mut save = None;
-        ui.heading(format!("Combine & split  ·  {}", self.items.len()));
+
         ui.label("Drag images here from Files or Canvas. Drop beside an edge to snap.");
         ui.horizontal_wrapped(|ui| {
             if ui

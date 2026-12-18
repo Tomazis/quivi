@@ -65,6 +65,9 @@ pub struct Cache {
     requested: Vec<Key>,
 }
 impl Cache {
+    pub fn refresh(&mut self) {
+        self.entries.clear();
+    }
     pub fn new(ctx: Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let queue = Arc::new(Mutex::new(Vec::<Key>::new()));

@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
+mod files;
 mod images;
 mod layout;
 mod library;
+mod native_drag;
 mod search;
 use layout::*;
 mod meta;
@@ -52,6 +54,11 @@ struct Viewer {
 #[derive(Default)]
 struct State {
     files: Vec<PathBuf>,
+    folder: Option<PathBuf>,
+    hide_files: bool,
+    pending: Option<(PathBuf, PathBuf)>,
+    check_at: f64,
+    refresh_textures: bool,
     sort: library::Sort,
     descending: bool,
     clips: Vec<tempfile::TempDir>,
@@ -78,6 +85,24 @@ struct State {
     saving: Option<mpsc::Receiver<String>>,
     archives: Vec<tempfile::TempDir>,
     full: bool,
+}
+fn item(ui: &mut Ui, label: &str, key: &str) -> bool {
+    if ui.add(Button::new(label).shortcut_text(key)).clicked() {
+        ui.close_menu();
+        true
+    } else {
+        false
+    }
+}
+fn panel_title(ui: &mut Ui, title: &str) -> bool {
+    let mut close = false;
+    ui.horizontal(|ui| {
+        ui.strong(title);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            close = ui.small_button("×").on_hover_text("Close panel").clicked()
+        });
+    });
+    close
 }
 fn format_file_size(bytes: u64) -> String {
     let kb = bytes as f64 / 1024.;
@@ -133,10 +158,9 @@ impl State {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
-        ui.horizontal(|ui| {
-            ui.strong("Files");
-            ui.weak(self.files.len().to_string());
-        });
+        if panel_title(ui, &format!("Files  ·  {}", self.files.len())) {
+            self.hide_files = true
+        }
         ui.separator();
         if self.files.is_empty() {
             ui.label("Open a folder to browse its images.");
@@ -163,7 +187,7 @@ impl State {
                             .sense(Sense::click_and_drag()),
                     )
                     .on_hover_text(path.display().to_string());
-                if self.join {
+                {
                     self.sources.push((r.rect.intersect(ui.clip_rect()), i))
                 }
                 if r.clicked() {
@@ -235,12 +259,14 @@ impl State {
                 }
             }
         }
+        let mut folder = None;
         if paths.len() == 1 {
             let dir = if first.is_dir() {
                 first.as_path()
             } else {
                 first.parent().unwrap_or(Path::new("."))
             };
+            folder = Some(dir.to_path_buf());
             paths = std::fs::read_dir(if dir.as_os_str().is_empty() {
                 Path::new(".")
             } else {
@@ -259,6 +285,7 @@ impl State {
         }
         self.camera = None;
         self.reveal = true;
+        self.folder = folder;
         self.files = paths;
         self.search = search::Search::default();
         self.reorder(Some(first));
@@ -277,12 +304,15 @@ impl State {
         }
     }
     fn details(&mut self, ui: &mut Ui) {
+        if panel_title(ui, "Metadata") {
+            self.info = false
+        }
         let Some(p) = self.current() else { return };
         if Some(&p) != self.loaded.as_ref() {
             self.meta = meta::read(&p);
             self.loaded = Some(p.clone())
         }
-        ui.heading("Metadata");
+
         ui.label(name(&p));
         ui.weak(&self.meta.dimensions);
         ui.horizontal_wrapped(|u| {
@@ -323,6 +353,12 @@ impl State {
         });
     }
     fn montage(&mut self, ui: &mut Ui, cache: &mut Cache) {
+        if panel_title(
+            ui,
+            &format!("Combine & split  ·  {}", self.editor.items.len()),
+        ) {
+            self.join = false
+        }
         if let Some((dest, parts)) = self.editor.show(ui, cache, self.saving.is_some()) {
             let items = self.editor.items.clone();
             let (tx, rx) = mpsc::channel();
@@ -341,11 +377,12 @@ impl State {
     }
 }
 impl eframe::App for Viewer {
-    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let s = &mut self.state;
         let cache = &mut self.cache;
         cache.begin();
-        if s.join && !s.settings {
+        s.watch(ctx);
+        if s.pending.is_none() && !s.settings {
             let events = ctx.input(|i| i.events.clone());
             for e in events {
                 match e {
@@ -370,11 +407,31 @@ impl eframe::App for Viewer {
                     } => {
                         if let Some((start, i)) = s.drag_origin {
                             if pos.distance(start) > 5. {
-                                s.drag_origin = None;
-                                if let Some(p) = s.files.get(i) {
-                                    match Piece::new(p.clone()) {
-                                        Ok(piece) => s.editor.incoming = Some(piece),
-                                        Err(e) => s.message = e.to_string(),
+                                ctx.set_cursor_icon(CursorIcon::Grabbing);
+                                if let Some(p) = s.files.get(i).cloned() {
+                                    if ctx.input(|input| {
+                                        input.pointer.primary_down()
+                                            && !input.screen_rect().contains(pos)
+                                    }) {
+                                        s.drag_origin = None;
+                                        s.editor.incoming = None;
+                                        match native_drag::start(&p) {
+                                            Ok(Some(dir)) => {
+                                                s.pending = Some((p, dir));
+                                                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                            }
+                                            Ok(None) => {}
+                                            Err(e) => s.message = e.to_string(),
+                                        }
+                                        ctx.input_mut(|input| input.pointer = Default::default());
+                                        ctx.stop_dragging();
+                                        ctx.request_repaint();
+                                        break;
+                                    } else if s.join && s.editor.incoming.is_none() {
+                                        match Piece::new(p) {
+                                            Ok(piece) => s.editor.incoming = Some(piece),
+                                            Err(e) => s.message = e.to_string(),
+                                        }
                                     }
                                 }
                             }
@@ -386,9 +443,6 @@ impl eframe::App for Viewer {
             if !ctx.input(|i| i.pointer.primary_down()) {
                 s.drag_origin = None
             }
-            if s.editor.incoming.is_some() {
-                ctx.set_cursor_icon(CursorIcon::Grabbing);
-            }
         } else {
             s.drag_origin = None;
             s.editor.incoming = None
@@ -396,7 +450,9 @@ impl eframe::App for Viewer {
         s.sources.clear();
         if s.notice_until.is_some_and(|t| ctx.input(|i| i.time) >= t) {
             s.notice_until = None;
-            if s.message.starts_with("Saved to ")
+            if s.message.starts_with("Moved to ")
+                || s.message.starts_with("Copied to ")
+                || s.message.starts_with("Saved to ")
                 || matches!(s.message.as_str(), "Image pasted" | "Image copied")
             {
                 s.message.clear()
@@ -417,11 +473,13 @@ impl eframe::App for Viewer {
                 .filter_map(|f| f.path.clone())
                 .collect()
         }));
-        let key = |k| ctx.input(|i| i.key_pressed(k));
+        let shortcuts = s.pending.is_none();
+        let key = |k| shortcuts && ctx.input(|i| i.key_pressed(k));
         let mut next = key(Key::ArrowRight) || key(Key::Space);
         let mut prev = key(Key::ArrowLeft);
         let mut toggle = key(Key::C) && ctx.input(|i| !i.modifiers.command);
         let mut copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)))
+            && shortcuts
             && !ctx.wants_keyboard_input();
         // egui-winit consumes Ctrl+V presses even when the clipboard has no text.
         let mut paste=ctx.input(|i|i.events.iter().any(|e|matches!(e,Event::Key{key:Key::V,pressed:false,modifiers,..} if modifiers.command)))&&!ctx.wants_keyboard_input();
@@ -429,7 +487,7 @@ impl eframe::App for Viewer {
         if key(Key::M) {
             s.info = !s.info
         }
-        if key(Key::Escape) {
+        if key(Key::Escape) && s.pending.is_none() {
             if s.settings {
                 s.settings = false
             } else if !s.board && s.camera.is_some() {
@@ -443,105 +501,129 @@ impl eframe::App for Viewer {
                 s.join = false
             }
         }
+        if ctx.input(|i| i.modifiers.ctrl) && key(Key::O) {
+            s.open(FileDialog::new().pick_files().unwrap_or_default())
+        }
+        if key(Key::Num0) {
+            s.reset()
+        }
+        if key(Key::F5) {
+            s.rescan()
+        }
+        let mut add = key(Key::A) && ctx.input(|i| !i.modifiers.command);
         TopBottomPanel::top("tools").show(ctx, |ui| {
-            ui.add_space(4.);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(
-                    RichText::new("QUIVI")
-                        .color(Color32::from_rgb(99, 212, 230))
-                        .size(18.),
-                );
-                if ui.button("Open files…").clicked()
-                    || ctx.input(|i| i.modifiers.ctrl) && key(Key::O)
-                {
-                    s.open(FileDialog::new().pick_files().unwrap_or_default())
-                }
-                if ui.button("Open folder…").clicked() {
-                    if let Some(p) = FileDialog::new().pick_folder() {
-                        s.open(vec![p])
+            ui.spacing_mut().button_padding = vec2(6., 3.);
+            menu::bar(ui, |ui| {
+                ui.menu_button("File", |ui| {
+                    if item(ui, "Open files…", "Ctrl+O") {
+                        s.open(FileDialog::new().pick_files().unwrap_or_default())
                     }
-                }
-                ui.separator();
-                copy |= ui
-                    .add_enabled(!s.files.is_empty(), Button::new("Copy"))
-                    .on_hover_text("Copy full image (Ctrl+C)")
-                    .clicked();
-                paste |= ui
-                    .button("Paste")
-                    .on_hover_text("Paste image or files (Ctrl+V)")
-                    .clicked();
-                ui.add_enabled_ui(!s.files.is_empty(), |ui| {
-                    ui.menu_button("Find", |ui| {
-                        if ui.button("Find similar").clicked() {
-                            s.find(ctx, true);
-                            ui.close_menu()
+                    ui.separator();
+                    if item(ui, "Copy image", "Ctrl+C") {
+                        copy = true
+                    }
+                    if item(ui, "Paste image", "Ctrl+V") {
+                        paste = true
+                    }
+                    if item(ui, "Copy file path", "") {
+                        if let Some(p) = s.current() {
+                            ctx.copy_text(p.display().to_string())
                         }
-                        if ui.button("Find duplicates").clicked() {
-                            s.find(ctx, false);
-                            ui.close_menu()
+                    }
+                    ui.separator();
+                    if item(ui, "Settings…", "") {
+                        s.settings = true
+                    }
+                    if item(ui, "Exit", "Alt+F4") {
+                        ctx.send_viewport_cmd(ViewportCommand::Close)
+                    }
+                });
+                ui.menu_button("Folder", |ui| {
+                    if item(ui, "Open folder…", "") {
+                        if let Some(p) = FileDialog::new().pick_folder() {
+                            s.open(vec![p])
+                        }
+                    }
+                    if item(ui, "Refresh", "F5") {
+                        s.rescan()
+                    }
+                    ui.separator();
+                    if item(ui, "Previous image", "Left") {
+                        prev = true
+                    }
+                    if item(ui, "Next image", "Right") {
+                        next = true
+                    }
+                    ui.separator();
+                    s.sort_controls(ui);
+                });
+                ui.menu_button("View", |ui| {
+                    if item(ui, if s.board { "Single image" } else { "Canvas" }, "C") {
+                        toggle = true
+                    }
+                    if item(ui, "Reset zoom and position", "0") {
+                        s.reset()
+                    }
+                    if item(
+                        ui,
+                        if s.full {
+                            "Exit full screen"
+                        } else {
+                            "Full screen"
+                        },
+                        "F11",
+                    ) {
+                        fullscreen = true
+                    }
+                    ui.separator();
+                    let mut files = !s.hide_files;
+                    if ui.checkbox(&mut files, "Files").changed() {
+                        s.hide_files = !files
+                    }
+                    ui.checkbox(&mut s.info, "Metadata  (M)");
+                    ui.checkbox(&mut s.join, "Combine & split");
+                });
+                ui.menu_button("Tools", |ui| {
+                    if item(ui, "Combine & split", "") {
+                        s.join = true
+                    }
+                    if item(ui, "Add image to layout", "A") {
+                        add = true
+                    }
+                    if item(ui, "Split image…", "") {
+                        if let Some(p) = s.current() {
+                            let n = s.editor.items.len();
+                            s.add(p);
+                            if s.editor.items.len() > n {
+                                s.editor.start_cut()
+                            }
+                        }
+                    }
+                    ui.separator();
+                    ui.add_enabled_ui(!s.files.is_empty(), |ui| {
+                        if item(ui, "Find similar", "") {
+                            s.find(ctx, true)
+                        }
+                        if item(ui, "Find duplicates", "") {
+                            s.find(ctx, false)
                         }
                     });
                 });
-                prev |= ui
-                    .button("◀")
-                    .on_hover_text("Previous image (Left)")
-                    .clicked();
-                next |= ui.button("▶").on_hover_text("Next image (Right)").clicked();
-                toggle |= ui
-                    .selectable_label(s.board, "Canvas")
-                    .on_hover_text("Switch between image and canvas (C)")
-                    .clicked();
-                if ui
-                    .button(if s.board { "Reset view" } else { "Fit image" })
-                    .on_hover_text("Reset zoom and position (0)")
-                    .clicked()
-                    || key(Key::Num0)
-                {
-                    s.reset()
-                }
-                ui.separator();
-                ui.toggle_value(&mut s.info, "Metadata")
-                    .on_hover_text("Show image metadata (M)");
-                ui.toggle_value(&mut s.join, "Combine");
-                if ui
-                    .add_enabled(!s.files.is_empty(), Button::new("Add image"))
-                    .on_hover_text("Add the selected image to the layout (A)")
-                    .clicked()
-                    || key(Key::A)
-                {
-                    if let Some(p) = s.current() {
-                        s.add(p)
-                    }
-                }
-                if let Some(p) = s.current() {
-                    let r = ui
-                        .add(Button::new("Drag file").sense(Sense::drag()))
-                        .on_hover_text("Drag the selected file to another app or folder");
-                    if r.drag_started() {
-                        if let Err(e) = drag::start_drag(
-                            frame,
-                            drag::DragItem::Files(vec![p]),
-                            drag::Image::Raw(Vec::new()),
-                            |_, _| {},
-                            Default::default(),
-                        ) {
-                            s.message = e.to_string()
-                        }
-                    }
-                }
-                ui.separator();
-                fullscreen |= ui
-                    .button(if s.full {
-                        "Exit full screen"
-                    } else {
-                        "Full screen"
-                    })
-                    .on_hover_text("F11")
-                    .clicked();
-                ui.toggle_value(&mut s.settings, "Settings");
+                ui.menu_button("Help", |ui| {
+                    ui.label("Quivi · Image viewer");
+                    ui.separator();
+                    ui.label("Drag an image or file name out to another app.");
+                    ui.label("Drop in Explorer to choose Copy or Move.");
+                    ui.label("Middle-drag to pan. Scroll to zoom.");
+                    ui.label("Double-click to open. Use × to return.");
+                });
             });
-            ui.add_space(4.);
         });
+        if add {
+            if let Some(p) = s.current() {
+                s.add(p)
+            }
+        }
         if paste {
             s.clipboard_action(ctx, true)
         }
@@ -566,6 +648,9 @@ impl eframe::App for Viewer {
             if key(Key::End) {
                 s.select(n - 1)
             }
+        }
+        if std::mem::take(&mut s.refresh_textures) {
+            cache.refresh();
         }
         TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -634,10 +719,12 @@ impl eframe::App for Viewer {
                 }
             }
         }
-        SidePanel::left("files")
-            .default_width(216.)
-            .width_range(145.0..=410.)
-            .show(ctx, |ui| s.sidebar(ui));
+        if !s.hide_files {
+            SidePanel::left("files")
+                .default_width(216.)
+                .width_range(145.0..=410.)
+                .show(ctx, |ui| s.sidebar(ui));
+        }
         if s.info {
             SidePanel::right("info")
                 .default_width(370.)
@@ -665,7 +752,8 @@ impl eframe::App for Viewer {
                     );
                     return;
                 }
-                if (r.dragged_by(PointerButton::Middle) || r.dragged_by(PointerButton::Primary))
+                if (r.dragged_by(PointerButton::Middle)
+                    || (r.dragged_by(PointerButton::Primary) && s.drag_origin.is_none()))
                     && s.editor.incoming.is_none()
                 {
                     s.pan += r.drag_delta()
@@ -726,9 +814,7 @@ impl eframe::App for Viewer {
                     {
                         over = Some(i)
                     }
-                    if s.join {
-                        s.sources.push((cell.intersect(view), i));
-                    }
+
                     let small = s.board && step <= 420.;
                     match cache.get(p, small).or_else(|| {
                         if !small {
@@ -739,6 +825,10 @@ impl eframe::App for Viewer {
                     }) {
                         Some(Ok((tex, size))) => {
                             let scale = (cell.width() / size.x).min(cell.height() / size.y);
+                            s.sources.push((
+                                Rect::from_center_size(cell.center(), size * scale).intersect(view),
+                                i,
+                            ));
                             paint.image(
                                 tex.id(),
                                 Rect::from_center_size(cell.center(), size * scale),
@@ -855,6 +945,7 @@ impl eframe::App for Viewer {
         {
             s.clipboard_action(ctx, false)
         }
+        s.confirm_drop(ctx);
         cache.finish();
     }
 }
