@@ -66,6 +66,26 @@ impl State {
         }
         .max(1)
     }
+    pub fn reflow_columns(&mut self, columns: usize) {
+        let count = self.grid_count();
+        let old = self.column_count(count);
+        self.opts.columns = columns;
+        let new = self.column_count(count);
+        if old == new || self.files.is_empty() {
+            return;
+        }
+        let step = 260. * self.zoom;
+        let grid_center = |width: usize| vec2(width as f32, count.div_ceil(width) as f32) * 0.5;
+        let focus = grid_center(old) - self.pan / step;
+        let row = (focus.y.floor() as usize).min((self.files.len() - 1) / old);
+        let column = (focus.x.floor() as usize).min(old - 1);
+        let anchor = (row * old + column).min(self.files.len() - 1);
+        let offset = |width: usize| {
+            vec2((anchor % width) as f32, (anchor / width) as f32) - grid_center(width)
+        };
+        self.pan += (offset(old) - offset(new)) * step;
+        self.preview_focus = None;
+    }
     // Keep the first intersecting page as the anchor. Only visible pages and
     // their immediate neighbours need dimensions, even for long sequences.
     pub fn webtoon_pages(
@@ -177,6 +197,24 @@ mod tests {
         assert!(state.opts.webtoon && !state.opts.spread);
         state.command("Comics", &context);
         assert!(!state.opts.webtoon && !state.opts.rtl && state.opts.spread);
+    }
+    #[test]
+    fn columns_keep_camera_on_same_image() {
+        let mut state = State::default();
+        state.files = vec![PathBuf::new(); 23];
+        state.board = true;
+        state.index = 17;
+        state.zoom = 0.75;
+        state.center_board();
+        let shift = vec2(36., -14.);
+        state.pan += shift;
+        for columns in [1, 8, 23, 0] {
+            state.reflow_columns(columns);
+            let actual = state.pan;
+            state.center_board();
+            assert_eq!(actual, state.pan + shift);
+            state.pan = actual;
+        }
     }
     #[test]
     fn canvas_priority() {

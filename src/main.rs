@@ -715,6 +715,7 @@ impl eframe::App for Viewer {
         let frame_index = state.index;
         let frame_id = state.player.tick(ctx, animated, state.opts.autoplay);
         let mut mouse_command = None;
+        let mut adjusting_columns = false;
         let bg = if state.opts.custom {
             Color32::from_rgb(
                 state.opts.background[0],
@@ -757,6 +758,7 @@ impl eframe::App for Viewer {
                     );
                     return;
                 }
+                adjusting_columns = canvas_tools::column_slider(ctx, view, state);
                 if !response.dragged() {
                     state.reading.panning = false
                 }
@@ -1181,7 +1183,9 @@ impl eframe::App for Viewer {
             });
         }
         state.opts.hide_files = state.hide_files;
-        state.persist();
+        if !adjusting_columns {
+            state.persist();
+        }
         if std::mem::take(&mut state.folder_load.changed) {
             cache.cancel_pending();
             ctx.request_repaint();

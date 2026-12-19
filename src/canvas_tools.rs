@@ -161,3 +161,80 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
         });
     action
 }
+
+pub fn column_slider(ctx: &Context, view: Rect, state: &mut State) -> bool {
+    let count = state.grid_count();
+    if !state.board || count < 2 || view.width() < 238. || view.height() < 135. {
+        return false;
+    }
+    let width = (view.width() - 28.).min(308.);
+    let corner = view.right_bottom() - vec2(14., 14.);
+    let bounds = Rect::from_min_size(corner - vec2(width, 42.), vec2(width, 42.));
+    let hovered = ctx
+        .pointer_hover_pos()
+        .is_some_and(|position| bounds.contains(position));
+    let mut dragging = false;
+    let automatic = state.opts.columns == 0;
+    let mut columns = state.column_count(count).min(256);
+    let mut requested = None;
+    Area::new(Id::new("canvas-columns"))
+        .pivot(Align2::RIGHT_BOTTOM)
+        .fixed_pos(corner)
+        .movable(false)
+        .order(Order::Middle)
+        .show(ctx, |ui| {
+            ui.set_opacity(
+                0.58 + 0.42 * ctx.animate_bool_with_time(Id::new("columns-fade"), hovered, 0.16),
+            );
+            Frame::NONE
+                .fill(Color32::from_rgb(34, 39, 47))
+                .stroke(Stroke::new(1_f32, Color32::from_gray(88)))
+                .corner_radius(13)
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        ui.spacing_mut().slider_width = width - 166.;
+                        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                        ui.label(state.tr("Columns"));
+                        let slider = ui
+                            .add(
+                                Slider::new(&mut columns, 1..=count.min(256))
+                                    .logarithmic(true)
+                                    .show_value(false),
+                            )
+                            .on_hover_text(state.tr("Canvas columns"));
+                        dragging = slider.dragged();
+                        if slider.changed() {
+                            requested = Some(columns);
+                        }
+                        let mut display = if automatic && requested.is_none() {
+                            state.column_count(count)
+                        } else {
+                            columns
+                        };
+                        let number = ui.add(
+                            DragValue::new(&mut display)
+                                .range(1..=count.min(256))
+                                .clamp_existing_to_range(false),
+                        );
+                        dragging |= number.dragged();
+                        if number.changed() {
+                            requested = Some(display);
+                        }
+                        if ui
+                            .selectable_label(automatic, state.tr("Auto"))
+                            .on_hover_text(state.tr("Automatic"))
+                            .clicked()
+                        {
+                            requested = Some(0);
+                        }
+                    });
+                });
+        });
+    if let Some(value) = requested {
+        state.reflow_columns(value);
+        ctx.request_repaint();
+    }
+    dragging
+}
