@@ -46,6 +46,7 @@ pub struct Options {
     pub checkerboard: bool,
     pub webtoon: bool,
     pub nearest_first: bool,
+    pub full_zoom_percent: u32,
     pub preview_mib: usize,
     pub preview_side: u32,
     pub hide_files: bool,
@@ -111,6 +112,7 @@ impl Default for Options {
             checkerboard: true,
             webtoon: false,
             nearest_first: true,
+            full_zoom_percent: 150,
             preview_mib: 128,
             preview_side: 320,
             hide_files: false,
@@ -201,6 +203,7 @@ pub fn load() -> Options {
             options.fit = options.fit.min(FIT.len() - 1);
             options.cache = options.cache.clamp(1, 10000);
             options.columns = options.columns.min(256);
+            options.full_zoom_percent = options.full_zoom_percent.clamp(25, 6400);
             options.preview_mib = options.preview_mib.clamp(8, 512);
             options.preview_side = options.preview_side.clamp(64, 512);
             if options.shortcuts_version == 0 {
@@ -557,6 +560,14 @@ fn settings_tab(
                 if options.columns == 0 {
                     ui.weak(translate("Automatic"));
                 }
+            });
+            ui.horizontal(|ui| {
+                ui.label(translate("Full resolution from"));
+                ui.add(
+                    DragValue::new(&mut options.full_zoom_percent)
+                        .range(25..=6400)
+                        .suffix("%"),
+                );
             });
             ui.horizontal(|ui| {
                 ui.label(translate("Preview cache"));

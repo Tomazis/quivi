@@ -175,3 +175,4 @@ Pending=В очереди
 Decoded=Декодировано
 Cache hits=Попадания в кэш
 Process I/O includes cached reads.=Ввод и вывод процесса включают чтение из кэша.
+Full resolution from=Полное разрешение от

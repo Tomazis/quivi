@@ -75,3 +75,5 @@ Use **Reading → Webtoon** for a continuous strip. Scroll to read, drag to pan,
 In **Settings → Viewing**, set **Canvas columns** to 0 for automatic layout or choose 1–256 columns. Zooming out prioritizes previews near the pointer by default. A 320 × 320 preview uses 400 KiB of pixel data. The default preview budget is 128 MiB within the 512 MiB texture budget. Visible images can exceed these budgets. **Tools → Performance** reports process memory, CPU, I/O, texture usage, pending work and cache hits. Process I/O includes cached reads.
 
 The file list and canvas share navigation thumbnails. After a larger texture is evicted, a thumbnail remains visible while the sharper image reloads. These thumbnails use up to half of **Preview cache**, with a maximum of 16,384 entries. **Tools → Performance → Thumbnails** shows their count and memory use.
+
+**Settings → Viewing → Full resolution from** sets the canvas zoom threshold (150% by default). At or above it, visible cells request full textures. Below it, the canvas uses previews and can reuse list thumbnails directly at 50% or less. When visible cells are ready, Quivi preloads nearby previews within the cache budget.

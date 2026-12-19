@@ -636,7 +636,11 @@ impl eframe::App for Viewer {
                             .map(|(_, size)| size);
                         let dimensions = match size {
                             Some(size) => format!("{} × {} px", size.x, size.y),
-                            None => match cache.get(&path, state.board) {
+                            None => match if state.board {
+                                cache.list_thumbnail(&path)
+                            } else {
+                                cache.get(&path, false)
+                            } {
                                 Some(Ok((_, size, _))) => {
                                     state.status_size = Some((state.index, size));
                                     format!("{} × {} px", size.x, size.y)
@@ -965,9 +969,8 @@ impl eframe::App for Viewer {
                         over = Some(index)
                     }
 
-                    let small = state.board && step <= 420.;
                     let image = if state.board {
-                        cache.canvas_image(path, small)
+                        cache.canvas_image(path, state.zoom, state.opts.full_zoom_percent)
                     } else {
                         cache.get(path, false).or_else(|| cache.get(path, true))
                     };
@@ -1030,6 +1033,32 @@ impl eframe::App for Viewer {
                             );
                         }
                     }
+                }
+                if state.board
+                    && cache.missing_count() == 0
+                    && view.intersects(Rect::from_min_size(
+                        origin,
+                        vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step,
+                    ))
+                {
+                    let nearby = presentation::visible_cells(
+                        view.expand(step),
+                        origin,
+                        step,
+                        cols,
+                        file_count,
+                        None,
+                    );
+                    cache.prefetch_neighbors(
+                        &state.files,
+                        nearby.into_iter().filter(|index| {
+                            let corner =
+                                origin + vec2((index % cols) as f32, (index / cols) as f32) * step;
+                            !view
+                                .intersect(Rect::from_min_size(corner, Vec2::splat(step)))
+                                .is_positive()
+                        }),
+                    );
                 }
                 for (idx, button) in [
                     PointerButton::Primary,

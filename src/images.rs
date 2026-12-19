@@ -209,6 +209,7 @@ pub struct Cache {
     pub decoded: u64,
     generation: Arc<AtomicU64>,
     missing: HashSet<PathBuf>,
+    failed_previews: HashSet<PathBuf>,
     wake: Arc<Condvar>,
     entries: HashMap<Key, (Loaded, u64)>,
     queue: Arc<Mutex<Vec<(u64, Key)>>>,
@@ -345,6 +346,7 @@ impl Cache {
             decoded: 0,
             generation,
             missing: Default::default(),
+            failed_previews: Default::default(),
             wake,
             queue,
             rx,
@@ -361,7 +363,11 @@ impl Cache {
             if ticket != self.generation.load(Ordering::Relaxed) {
                 continue;
             }
+            if key.1 && value.is_err() {
+                self.failed_previews.insert(key.0.clone());
+            }
             if let Some(texture) = thumbnail {
+                self.failed_previews.remove(&key.0);
                 self.thumbnails.insert(key.0.clone(), texture, self.clock);
             }
             self.decoded += 1;
@@ -379,7 +385,7 @@ impl Cache {
         }
         self.misses += 1;
         self.missing.insert(path.to_owned());
-        if self.requested.len() < 64 {
+        if self.requested.len() < 64 && !self.requested.contains(&key) {
             self.requested.push(key)
         }
         None
@@ -395,7 +401,22 @@ impl Cache {
     pub fn list_thumbnail(&mut self, path: &Path) -> Option<Loaded> {
         self.thumbnail(path).or_else(|| self.get(path, true))
     }
-    pub fn canvas_image(&mut self, path: &Path, small: bool) -> Option<Loaded> {
+    pub fn canvas_image(&mut self, path: &Path, zoom: f32, threshold: u32) -> Option<Loaded> {
+        let small = zoom < threshold as f32 / 100.;
+        if small && zoom <= 0.5 {
+            return self.list_thumbnail(path);
+        }
+        // A list request and the canvas share the same preview job. Never open
+        // the file twice in parallel when crossing the full-resolution threshold.
+        if !small
+            && !self.entries.contains_key(&(path.to_owned(), false))
+            && !self.entries.contains_key(&(path.to_owned(), true))
+            && !self.thumbnails.textures.contains_key(path)
+            && (self.busy.contains(&(path.to_owned(), true))
+                || self.requested.contains(&(path.to_owned(), true)))
+        {
+            return self.get(path, true);
+        }
         self.get(path, small)
             .or_else(|| {
                 if small {
@@ -408,6 +429,34 @@ impl Cache {
             })
             .or_else(|| self.thumbnail(path))
     }
+    pub fn prefetch_neighbors(
+        &mut self,
+        files: &[PathBuf],
+        neighbors: impl Iterator<Item = usize>,
+    ) {
+        // Leave the workers free for visible cells. Do not count speculative
+        // reads as visible misses or pin the preview in the main texture cache.
+        if !self.requested.is_empty()
+            || self.thumbnails.bytes >= self.preview_budget * 7 / 16
+            || self.thumbnails.textures.len() >= 15360
+        {
+            return;
+        }
+        for index in neighbors {
+            let path = &files[index];
+            if self.thumbnails.textures.contains_key(path) || self.failed_previews.contains(path) {
+                continue;
+            }
+            let key = (path.clone(), true);
+            if self.entries.contains_key(&key) || self.busy.contains(&(path.clone(), false)) {
+                continue;
+            }
+            self.requested.push(key);
+            if self.requested.len() >= 3 {
+                break;
+            }
+        }
+    }
     fn resident_full(&self, path: &Path) -> Option<Loaded> {
         self.entries
             .get(&(path.to_owned(), false))
@@ -418,6 +467,7 @@ impl Cache {
         self.generation.fetch_add(1, Ordering::Relaxed);
         self.queue.lock().unwrap().clear();
         self.busy.clear();
+        self.failed_previews.clear();
         self.requested.clear();
     }
     pub fn missing_count(&self) -> usize {
@@ -545,19 +595,22 @@ mod canvas_tests {
         );
         assert!(cache.requested.is_empty());
         for small in [true, false] {
-            let placeholder = cache.canvas_image(&path, small).unwrap().unwrap();
+            let placeholder = cache
+                .canvas_image(&path, if small { 1. } else { 2. }, 150)
+                .unwrap()
+                .unwrap();
             assert_eq!(placeholder.0.id(), original_id);
             assert!(cache.requested.contains(&(path.clone(), small)));
         }
         let upgraded = cache.entries[&("z.png".into(), true)].clone();
         cache.entries.insert((path.clone(), false), upgraded);
         assert_ne!(
-            cache.canvas_image(&path, false).unwrap().unwrap().0.id(),
+            cache.canvas_image(&path, 2., 150).unwrap().unwrap().0.id(),
             original_id
         );
         cache.refresh();
         assert_eq!(cache.thumbnail_usage(), (0, 0));
-        assert!(cache.canvas_image(&path, true).is_none());
+        assert!(cache.canvas_image(&path, 1., 150).is_none());
     }
     #[test]
     fn thumbnail_budget_keeps_recent_paths_and_counts_replacements_once() {
@@ -580,6 +633,64 @@ mod canvas_tests {
             assert!(thumbnail.pixels.iter().all(|pixel| *pixel == color));
         }
     }
+    #[test]
+    fn canvas_reuses_list_result_on_arrival_and_upgrades_at_threshold() {
+        let (mut cache, _) = fixture();
+        let path = PathBuf::from("new.png");
+        let preview = cache.entries[&("z.png".into(), true)].0.clone().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        cache.rx = receiver;
+        assert!(cache.list_thumbnail(&path).is_none());
+        assert!(cache.canvas_image(&path, 2., 150).is_none());
+        assert_eq!(cache.requested, vec![(path.clone(), true)]);
+        cache.finish(None);
+        sender
+            .send((
+                0,
+                (path.clone(), true),
+                Ok(preview.clone()),
+                Some(preview.clone()),
+            ))
+            .unwrap();
+        cache.begin();
+        for zoom in [0.25, 0.5, 1.49, 1.5] {
+            let shown = cache.canvas_image(&path, zoom, 150).unwrap().unwrap();
+            assert_eq!(shown.0.id(), preview.0.id());
+            assert_eq!(cache.requested.len(), usize::from(zoom >= 1.5));
+        }
+        assert_eq!(cache.requested, vec![(path.clone(), false)]);
+        cache.cancel_pending();
+        cache.entries.clear();
+        assert!(cache.canvas_image(&path, 0.4, 200).unwrap().is_ok());
+        assert!(cache.requested.is_empty());
+    }
+    #[test]
+    fn neighbors_only_queue_idle_previews() {
+        let (mut cache, _) = fixture();
+        let files = [
+            "z.png",
+            "broken.png",
+            "new.png",
+            "more.png",
+            "extra.png",
+            "last.png",
+        ]
+        .map(PathBuf::from);
+        cache.failed_previews.insert(files[1].clone());
+        cache.prefetch_neighbors(&files, 0..files.len());
+        assert_eq!(cache.missing_count(), 0);
+        assert_eq!(
+            cache.requested,
+            files[2..5]
+                .iter()
+                .map(|path| (path.clone(), true))
+                .collect::<Vec<_>>()
+        );
+        cache.cancel_pending();
+        cache.get(&files[5], false);
+        cache.prefetch_neighbors(&files, 0..files.len());
+        assert_eq!(cache.requested, vec![(files[5].clone(), false)]);
+    }
     fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {
             preview_side: Arc::new(AtomicU32::new(320)),
@@ -590,6 +701,7 @@ mod canvas_tests {
             decoded: 0,
             generation: Default::default(),
             missing: Default::default(),
+            failed_previews: Default::default(),
             wake: Default::default(),
             entries: HashMap::new(),
             queue: Default::default(),
