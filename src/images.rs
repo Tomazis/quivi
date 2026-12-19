@@ -137,7 +137,71 @@ impl CanvasCache {
     }
 }
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+type Thumbnail = (TextureHandle, Vec2, bool);
+#[derive(Default)]
+struct Thumbnails {
+    textures: HashMap<PathBuf, (Thumbnail, u64)>,
+    bytes: usize,
+}
+impl Thumbnails {
+    fn insert(&mut self, path: PathBuf, thumbnail: Thumbnail, clock: u64) {
+        self.bytes += thumbnail.0.byte_size();
+        if let Some((old, _)) = self.textures.insert(path, (thumbnail, clock)) {
+            self.bytes -= old.0.byte_size();
+        }
+    }
+    fn trim(&mut self, budget: usize) {
+        if self.bytes <= budget && self.textures.len() <= 16384 {
+            return;
+        }
+        // Batch eviction avoids walking the entire thumbnail map on every frame.
+        let mut oldest = self
+            .textures
+            .iter()
+            .map(|(path, (_, used))| (*used, path.clone()))
+            .collect::<Vec<_>>();
+        oldest.sort_unstable_by_key(|(used, _)| *used);
+        for (_, path) in oldest {
+            if self.bytes <= budget * 15 / 16 && self.textures.len() <= 15360 {
+                break;
+            }
+            if let Some((thumbnail, _)) = self.textures.remove(&path) {
+                self.bytes -= thumbnail.0.byte_size();
+            }
+        }
+    }
+}
+// Sample the already premultiplied texture on the decoder thread. Work is bounded
+// by the thumbnail dimensions even when the source is a very large scan.
+fn navigation_pixels(source: &ColorImage) -> ColorImage {
+    let [width, height] = source.size;
+    let longest = width.max(height);
+    let scaled = |side: usize| (side * 64 / longest).max(1);
+    let mut output = ColorImage::new([scaled(width), scaled(height)], Color32::TRANSPARENT);
+    let [columns, rows] = output.size;
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut sums = [0u16; 4];
+            for vertical in [1, 3] {
+                let source_row = (row * 4 + vertical) * height / (4 * rows);
+                for horizontal in [1, 3] {
+                    let source_column = (column * 4 + horizontal) * width / (4 * columns);
+                    for (sum, channel) in sums
+                        .iter_mut()
+                        .zip(source[(source_column, source_row)].to_array())
+                    {
+                        *sum += channel as u16;
+                    }
+                }
+            }
+            let [red, green, blue, alpha] = sums.map(|sum| ((sum + 2) / 4) as u8);
+            output[(column, row)] = Color32::from_rgba_premultiplied(red, green, blue, alpha);
+        }
+    }
+    output
+}
 pub struct Cache {
+    thumbnails: Thumbnails,
     preview_side: Arc<AtomicU32>,
     preview_budget: usize,
     pub hits: u64,
@@ -149,7 +213,7 @@ pub struct Cache {
     entries: HashMap<Key, (Loaded, u64)>,
     queue: Arc<Mutex<Vec<(u64, Key)>>>,
     busy: HashSet<Key>,
-    rx: mpsc::Receiver<(u64, Key, Loaded)>,
+    rx: mpsc::Receiver<(u64, Key, Loaded, Option<Thumbnail>)>,
     clock: u64,
     requested: Vec<Key>,
 }
@@ -210,7 +274,9 @@ impl Cache {
         (previews, preview_bytes, full, full_bytes, self.busy.len())
     }
     pub fn refresh(&mut self) {
+        self.cancel_pending();
         self.entries.clear();
+        self.thumbnails = Default::default();
     }
     pub fn new(ctx: Context) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -238,6 +304,7 @@ impl Cache {
                 if ticket != current.load(Ordering::Relaxed) {
                     continue;
                 }
+                let mut thumbnail = None;
                 let result = decoded
                     .map(|im| {
                         let size = vec2(im.width() as f32, im.height() as f32);
@@ -247,14 +314,23 @@ impl Cache {
                             ctx.input(|input| input.max_texture_side.min(8192) as u32)
                         };
                         let (pixels, transparent) = prepare_image(im, max);
-                        (
-                            ctx.load_texture("photo", pixels, TextureOptions::LINEAR),
+                        let compact = (pixels.size[0].max(pixels.size[1]) > 64).then(|| {
+                            ctx.load_texture(
+                                "navigation",
+                                navigation_pixels(&pixels),
+                                TextureOptions::LINEAR,
+                            )
+                        });
+                        let texture = ctx.load_texture("photo", pixels, TextureOptions::LINEAR);
+                        thumbnail = Some((
+                            compact.unwrap_or_else(|| texture.clone()),
                             size,
                             transparent,
-                        )
+                        ));
+                        (texture, size, transparent)
                     })
                     .map_err(|error| error.to_string());
-                if tx.send((ticket, key, result)).is_err() {
+                if tx.send((ticket, key, result, thumbnail)).is_err() {
                     break;
                 }
                 ctx.request_repaint();
@@ -262,6 +338,7 @@ impl Cache {
         }
         Self {
             preview_side,
+            thumbnails: Default::default(),
             preview_budget: 128 * 1024 * 1024,
             hits: 0,
             misses: 0,
@@ -280,9 +357,12 @@ impl Cache {
     pub fn begin(&mut self) {
         self.clock += 1;
         self.missing.clear();
-        while let Ok((ticket, key, value)) = self.rx.try_recv() {
+        while let Ok((ticket, key, value, thumbnail)) = self.rx.try_recv() {
             if ticket != self.generation.load(Ordering::Relaxed) {
                 continue;
+            }
+            if let Some(texture) = thumbnail {
+                self.thumbnails.insert(key.0.clone(), texture, self.clock);
             }
             self.decoded += 1;
             self.busy.remove(&key);
@@ -304,7 +384,31 @@ impl Cache {
         }
         None
     }
-    pub fn resident_full(&self, path: &Path) -> Option<Loaded> {
+    pub fn thumbnail_usage(&self) -> (usize, usize) {
+        (self.thumbnails.textures.len(), self.thumbnails.bytes)
+    }
+    fn thumbnail(&mut self, path: &Path) -> Option<Loaded> {
+        let (texture, used) = self.thumbnails.textures.get_mut(path)?;
+        *used = self.clock;
+        Some(Ok(texture.clone()))
+    }
+    pub fn list_thumbnail(&mut self, path: &Path) -> Option<Loaded> {
+        self.thumbnail(path).or_else(|| self.get(path, true))
+    }
+    pub fn canvas_image(&mut self, path: &Path, small: bool) -> Option<Loaded> {
+        self.get(path, small)
+            .or_else(|| {
+                if small {
+                    self.resident_full(path)
+                } else {
+                    self.entries
+                        .get(&(path.to_owned(), true))
+                        .and_then(|(loaded, _)| loaded.as_ref().ok().cloned().map(Ok))
+                }
+            })
+            .or_else(|| self.thumbnail(path))
+    }
+    fn resident_full(&self, path: &Path) -> Option<Loaded> {
         self.entries
             .get(&(path.to_owned(), false))
             .filter(|(result, _)| result.is_ok())
@@ -335,8 +439,9 @@ impl Cache {
         self.trim(canvas);
     }
     fn trim(&mut self, canvas: Option<&CanvasCache>) {
-        let mut bytes = 0;
-        let mut preview_bytes = 0;
+        self.thumbnails.trim(self.preview_budget / 2);
+        let mut bytes = self.thumbnails.bytes;
+        let mut preview_bytes = self.thumbnails.bytes;
         let mut items = self.entries.iter_mut().collect::<Vec<_>>();
         // Keep visible textures first, then the end of the sorted list we are approaching.
         items.sort_by_cached_key(|((path, _), (_, last_used))| {
@@ -388,7 +493,7 @@ mod canvas_tests {
         cache.cancel_pending();
         assert!(cache.queue.lock().unwrap().is_empty());
         sender
-            .send((0, key.clone(), Err("Old folder".into())))
+            .send((0, key.clone(), Err("Old folder".into()), None))
             .unwrap();
         cache.begin();
         assert!(!cache.entries.contains_key(&key));
@@ -423,9 +528,62 @@ mod canvas_tests {
                 .all(|pair| pair[0].1.bottom() == pair[1].1.top()));
         }
     }
+    #[test]
+    fn list_thumbnail_survives_canvas_eviction_until_replaced() {
+        let (mut cache, mut policy) = fixture();
+        let path = PathBuf::from("m.png");
+        let preview = cache.entries[&(path.clone(), true)].0.clone().unwrap();
+        let original_id = preview.0.id();
+        cache.thumbnails.insert(path.clone(), preview, cache.clock);
+        policy.limit = 1;
+        cache.get(Path::new("z.png"), true);
+        cache.trim(Some(&policy));
+        assert!(!cache.entries.contains_key(&(path.clone(), true)));
+        assert_eq!(
+            cache.list_thumbnail(&path).unwrap().unwrap().0.id(),
+            original_id
+        );
+        assert!(cache.requested.is_empty());
+        for small in [true, false] {
+            let placeholder = cache.canvas_image(&path, small).unwrap().unwrap();
+            assert_eq!(placeholder.0.id(), original_id);
+            assert!(cache.requested.contains(&(path.clone(), small)));
+        }
+        let upgraded = cache.entries[&("z.png".into(), true)].clone();
+        cache.entries.insert((path.clone(), false), upgraded);
+        assert_ne!(
+            cache.canvas_image(&path, false).unwrap().unwrap().0.id(),
+            original_id
+        );
+        cache.refresh();
+        assert_eq!(cache.thumbnail_usage(), (0, 0));
+        assert!(cache.canvas_image(&path, true).is_none());
+    }
+    #[test]
+    fn thumbnail_budget_keeps_recent_paths_and_counts_replacements_once() {
+        let (mut cache, _) = fixture();
+        for (used, name) in ["z.png", "m.png", "m.png", "a.png"].into_iter().enumerate() {
+            let texture = cache.entries[&(name.into(), true)].0.clone().unwrap();
+            cache.thumbnails.insert(name.into(), texture, used as u64);
+        }
+        assert_eq!(cache.thumbnail_usage(), (3, 48));
+        cache.thumbnails.trim(36);
+        assert_eq!(cache.thumbnail_usage(), (2, 32));
+        assert!(cache.thumbnail(Path::new("z.png")).is_none());
+    }
+    #[test]
+    fn navigation_preserves_aspect_and_premultiplied_alpha() {
+        let color = Color32::from_rgba_premultiplied(100, 50, 0, 128);
+        for (source, target) in [([512, 128], [64, 16]), ([1, 1000], [1, 64])] {
+            let thumbnail = navigation_pixels(&ColorImage::new(source, color));
+            assert_eq!(thumbnail.size, target);
+            assert!(thumbnail.pixels.iter().all(|pixel| *pixel == color));
+        }
+    }
     fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {
             preview_side: Arc::new(AtomicU32::new(320)),
+            thumbnails: Default::default(),
             preview_budget: 128 * 1024 * 1024,
             hits: 0,
             misses: 0,

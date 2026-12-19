@@ -266,7 +266,7 @@ impl State {
                     }
                     let mut text_left = rect.left() + 6.;
                     if self.opts.thumbnails {
-                        if let Some(Ok((tex, size, transparent))) = cache.get(path, true) {
+                        if let Some(Ok((tex, size, transparent))) = cache.list_thumbnail(path) {
                             let dst = Rect::from_center_size(
                                 pos2(text_left + 30., rect.center().y),
                                 size * (60. / size.max_elem()),

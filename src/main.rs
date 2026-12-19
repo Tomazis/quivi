@@ -966,13 +966,12 @@ impl eframe::App for Viewer {
                     }
 
                     let small = state.board && step <= 420.;
-                    match cache.get(path, small).or_else(|| {
-                        if !small {
-                            cache.get(path, true)
-                        } else {
-                            cache.resident_full(path)
-                        }
-                    }) {
+                    let image = if state.board {
+                        cache.canvas_image(path, small)
+                    } else {
+                        cache.get(path, false).or_else(|| cache.get(path, true))
+                    };
+                    match image {
                         Some(Ok((tex, size, transparent))) => {
                             let size = rotated(size, rotation);
                             let scale = (cell.width() / size.x).min(cell.height() / size.y);

@@ -71,6 +71,7 @@ impl Performance {
             }
         }
         ctx.request_repaint_after(interval);
+        let (thumbnails, thumbnail_bytes) = cache.thumbnail_usage();
         let (previews, small_bytes, images, large_bytes, busy) = cache.usage();
         Window::new(local("Performance"))
             .open(&mut self.open)
@@ -98,6 +99,13 @@ impl Performance {
                         row(
                             "Full size",
                             format!("{images} · {:.1} MiB", large_bytes as f64 / 1048576.),
+                        );
+                        row(
+                            "Thumbnails",
+                            format!(
+                                "{thumbnails} · {:.1} MiB",
+                                thumbnail_bytes as f64 / 1048576.
+                            ),
                         );
                         row("Pending", busy.to_string());
                         row("Decoded", cache.decoded.to_string());

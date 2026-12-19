@@ -73,3 +73,5 @@ Use **Reading → Webtoon** for a continuous strip. Scroll to read, drag to pan,
 **Transparency grid** shows a checkerboard behind transparent pixels. Select a single image outside an archive and press **F2** to rename it while keeping its extension.
 
 In **Settings → Viewing**, set **Canvas columns** to 0 for automatic layout or choose 1–256 columns. Zooming out prioritizes previews near the pointer by default. A 320 × 320 preview uses 400 KiB of pixel data. The default preview budget is 128 MiB within the 512 MiB texture budget. Visible images can exceed these budgets. **Tools → Performance** reports process memory, CPU, I/O, texture usage, pending work and cache hits. Process I/O includes cached reads.
+
+The file list and canvas share navigation thumbnails. After a larger texture is evicted, a thumbnail remains visible while the sharper image reloads. These thumbnails use up to half of **Preview cache**, with a maximum of 16,384 entries. **Tools → Performance → Thumbnails** shows their count and memory use.
