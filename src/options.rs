@@ -204,7 +204,7 @@ pub fn load() -> Options {
             options.cache = options.cache.clamp(1, 10000);
             options.columns = options.columns.min(256);
             options.full_zoom_percent = options.full_zoom_percent.clamp(25, 6400);
-            options.preview_mib = options.preview_mib.clamp(8, 512);
+            options.preview_mib = options.preview_mib.clamp(8, 8192);
             options.preview_side = options.preview_side.clamp(64, 512);
             if options.shortcuts_version == 0 {
                 options.shortcuts_version = 1;
@@ -573,7 +573,7 @@ fn settings_tab(
                 ui.label(translate("Preview cache"));
                 ui.add(
                     DragValue::new(&mut options.preview_mib)
-                        .range(8..=512)
+                        .range(8..=8192)
                         .suffix(" MiB"),
                 );
                 ui.label(translate("Long edge"));
@@ -591,7 +591,7 @@ fn settings_tab(
                 estimate
             ));
             ui.weak(local(
-                "Visible images stay loaded. Texture budget: 512 MiB.",
+                "Visible images stay loaded. Full-size cache: 512 MiB.",
             ));
         }
         1 => {
