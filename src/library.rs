@@ -34,6 +34,7 @@ impl State {
         if self.descending {
             self.files.reverse()
         }
+        self.minimap.invalidate();
         self.canvas_cache.ranks = self
             .files
             .iter()

@@ -8,6 +8,7 @@ mod folder_load;
 mod icons;
 mod images;
 mod management;
+mod minimap;
 mod performance;
 mod presentation;
 mod reading;
@@ -80,6 +81,7 @@ struct Viewer {
 }
 #[derive(Default)]
 struct State {
+    minimap: minimap::Minimap,
     performance: performance::Performance,
     preview_focus: Option<Pos2>,
     reading: reading::Reading,
@@ -462,7 +464,15 @@ impl eframe::App for Viewer {
                         modifiers,
                         ..
                     } => {
-                        state.drag_origin = state.file_drag_at(pos, modifiers.ctrl);
+                        state.drag_origin = if ctx.layer_id_at(pos).is_some_and(|layer| {
+                            ["canvas-minimap", "canvas-columns", "canvas-tools"]
+                                .iter()
+                                .any(|name| layer.id == Id::new(*name))
+                        }) {
+                            None
+                        } else {
+                            state.file_drag_at(pos, modifiers.ctrl)
+                        };
                     }
                     Event::PointerMoved(pos)
                     | Event::PointerButton {
@@ -900,6 +910,7 @@ impl eframe::App for Viewer {
                         }
                     }
                 }
+                state.show_minimap(ctx, view, cache);
                 let center = view.center() + state.pan;
                 let grid_count = state.grid_count();
                 let cols = state.column_count(grid_count);
@@ -1187,6 +1198,7 @@ impl eframe::App for Viewer {
             state.persist();
         }
         if std::mem::take(&mut state.folder_load.changed) {
+            state.minimap.invalidate();
             cache.cancel_pending();
             ctx.request_repaint();
         }

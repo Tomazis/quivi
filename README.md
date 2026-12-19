@@ -77,3 +77,5 @@ In **Settings → Viewing**, set **Canvas columns** to 0 for automatic layout or
 The file list and canvas share navigation thumbnails. After a larger texture is evicted, a thumbnail remains visible while the sharper image reloads. These thumbnails use up to half of **Preview cache**, with a maximum of 16,384 entries. **Tools → Performance → Thumbnails** shows their count and memory use.
 
 **Settings → Viewing → Full resolution from** sets the canvas zoom threshold (150% by default). At or above it, visible cells request full textures. Below it, the canvas uses previews and can reuse list thumbnails directly at 50% or less. When visible cells are ready, Quivi preloads nearby previews within the cache budget.
+
+**View → Minimap** toggles the overview above the column slider. Click to center the canvas or drag the blue frame to pan. Gray cells indicate missing previews. The overview uses cached pixels only.

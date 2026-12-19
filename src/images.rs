@@ -140,6 +140,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 type Thumbnail = (TextureHandle, Vec2, bool);
 #[derive(Default)]
 struct Thumbnails {
+    tiles: HashMap<PathBuf, ColorImage>,
     textures: HashMap<PathBuf, (Thumbnail, u64)>,
     bytes: usize,
 }
@@ -166,6 +167,7 @@ impl Thumbnails {
                 break;
             }
             if let Some((thumbnail, _)) = self.textures.remove(&path) {
+                self.tiles.remove(&path);
                 self.bytes -= thumbnail.0.byte_size();
             }
         }
@@ -215,7 +217,13 @@ pub struct Cache {
     entries: HashMap<Key, (Loaded, u64)>,
     queue: Arc<Mutex<Vec<(u64, Key, bool)>>>,
     busy: HashSet<Key>,
-    rx: mpsc::Receiver<(u64, Key, Loaded, Option<Thumbnail>, Option<Thumbnail>)>,
+    rx: mpsc::Receiver<(
+        u64,
+        Key,
+        Loaded,
+        Option<(Thumbnail, ColorImage)>,
+        Option<Thumbnail>,
+    )>,
     clock: u64,
     requested: Vec<Key>,
 }
@@ -337,14 +345,18 @@ impl Cache {
                             );
                             companion = Some((preview, size, transparent));
                         }
+                        let tile = reduced_pixels(&pixels, 16);
                         let texture = ctx.load_texture("photo", pixels, TextureOptions::LINEAR);
                         if build_preview && companion.is_none() {
                             companion = Some((texture.clone(), size, transparent));
                         }
                         thumbnail = Some((
-                            compact.unwrap_or_else(|| texture.clone()),
-                            size,
-                            transparent,
+                            (
+                                compact.unwrap_or_else(|| texture.clone()),
+                                size,
+                                transparent,
+                            ),
+                            tile,
                         ));
                         (texture, size, transparent)
                     })
@@ -399,7 +411,8 @@ impl Cache {
             if key.1 && value.is_err() {
                 self.failed_previews.insert(key.0.clone());
             }
-            if let Some(texture) = thumbnail {
+            if let Some((texture, tile)) = thumbnail {
+                self.thumbnails.tiles.insert(key.0.clone(), tile);
                 self.failed_previews.remove(&key.0);
                 self.thumbnails.insert(key.0.clone(), texture, self.clock);
             }
@@ -428,6 +441,9 @@ impl Cache {
             self.requested.push(key)
         }
         None
+    }
+    pub fn map_tile(&self, path: &Path) -> Option<&ColorImage> {
+        self.thumbnails.tiles.get(path)
     }
     pub fn thumbnail_usage(&self) -> (usize, usize) {
         (self.thumbnails.textures.len(), self.thumbnails.bytes)
@@ -705,7 +721,7 @@ mod canvas_tests {
                 0,
                 (path.clone(), true),
                 Ok(preview.clone()),
-                Some(preview.clone()),
+                Some((preview.clone(), ColorImage::new([2, 2], Color32::WHITE))),
                 None,
             ))
             .unwrap();
@@ -777,6 +793,61 @@ mod canvas_tests {
         assert!(!cache.queue.lock().unwrap()[0].2);
         cache.configure(256, 128);
         assert_eq!(cache.preview_bytes, 0);
+    }
+    #[test]
+    fn minimap_click_drag_and_idle_do_not_queue_decodes() {
+        let (cache, _) = fixture();
+        let context = Context::default();
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(1000., 800.));
+        let mut state = crate::State::default();
+        state.board = true;
+        state.zoom = 1.;
+        state.files = vec![PathBuf::from("m.png"); 100];
+        let frame = |state: &mut crate::State, events: Vec<Event>| {
+            let input = RawInput {
+                screen_rect: Some(view),
+                events,
+                ..Default::default()
+            };
+            let _ = context.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    ui.allocate_rect(view, Sense::click_and_drag());
+                    state.show_minimap(ctx, view, &cache);
+                });
+            });
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for columns in [10, 1] {
+            state.opts.columns = columns;
+            state.pan = Vec2::ZERO;
+            for _ in 0..3 {
+                frame(&mut state, vec![]);
+            }
+            let bounds = context
+                .memory(|memory| memory.area_rect(Id::new("canvas-minimap")))
+                .unwrap();
+            let point = bounds.center() + vec2(0., bounds.height() * 0.32);
+            frame(
+                &mut state,
+                vec![Event::PointerMoved(point), button(point, true)],
+            );
+            frame(&mut state, vec![button(point, false)]);
+            assert!(state.pan.y < 0.);
+            let original = state.pan;
+            frame(&mut state, vec![button(point, true)]);
+            frame(&mut state, vec![Event::PointerMoved(bounds.center())]);
+            assert!(state.pan.y > original.y);
+            frame(&mut state, vec![button(bounds.center(), false)]);
+            assert_eq!(state.zoom, 1.);
+            assert_eq!(state.index, 0);
+        }
+        assert_eq!(cache.missing_count(), 0);
+        assert!(cache.requested.is_empty());
     }
     fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {

@@ -63,6 +63,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Hidden files",
             "Canvas",
             "Canvas toolbar",
+            "Minimap",
             "Metadata",
             "Combine & split",
         ],
@@ -214,6 +215,7 @@ impl State {
             }
             "Metadata" => self.info = !self.info,
             "Combine & split" => self.join = !self.join,
+            "Minimap" => self.opts.minimap = !self.opts.minimap,
             "Canvas toolbar" => self.opts.toolbar = !self.opts.toolbar,
             "Performance" => self.performance.open = !self.performance.open,
             "Transparency grid" => self.opts.checkerboard = !self.opts.checkerboard,
@@ -399,6 +401,7 @@ impl State {
                                 "Fit half of wide pages" => self.opts.half_width,
                                 "Canvas" => self.board,
                                 "Canvas toolbar" => self.opts.toolbar,
+                                "Minimap" => self.opts.minimap,
                                 "Metadata" => self.info,
                                 "Combine & split" => self.join,
                                 "Play / pause" => self.player.available() && !self.player.paused,

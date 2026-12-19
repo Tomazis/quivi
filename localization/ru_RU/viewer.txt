@@ -178,3 +178,4 @@ Process I/O includes cached reads.=Ввод и вывод процесса вк�
 Full resolution from=Полное разрешение от
 Columns=Столбцы
 Auto=Авто
+Minimap=Мини-карта
