@@ -28,7 +28,7 @@ To update, close Quivi and run the new installer. To uninstall, use Windows Sett
 | Toggle full screen | F11 |
 | Open settings | F4 |
 
-The canvas toolbar fades when the pointer leaves it. Use **View → Canvas toolbar** to hide it. For a single scan containing two pages, use **View → Fit half of wide pages**. Reading options include right-to-left navigation, bookmarks, and scaling without enlarging small images.
+The canvas and viewer toolbar fades when the pointer leaves it. Use **View → Quick toolbar** to hide it. For a single scan containing two pages, use **View → Fit half of wide pages**. Reading options include right-to-left navigation, bookmarks, and scaling without enlarging small images.
 
 Folders are scanned and sorted in the background. The counter shows how many images were found, then how many are still being added or decoded for the current view. The canvas keeps images in place as the list grows. Scroll to the bottom to follow new entries, or scroll up to keep your place. Changing folders cancels the previous scan.
 
@@ -65,3 +65,11 @@ To build the per-user installer, install NSIS 3 and run `makensis installer.nsi`
 This Rust edition builds on [Quivi](https://quivi.sourceforge.net/) by Conrado Porto Lopes Gouvea and [Quivi-64](https://github.com/qazmlpok/quivi) by qazmlpok. It retains the original artwork and translation catalogs.
 
 Quivi is distributed under the [MIT License](LICENSE.txt). Third-party dependencies retain their own licenses.
+
+## Reading and previews
+
+Use **Reading → Webtoon** for a continuous strip. Scroll to read, drag to pan, and hold Ctrl while scrolling to zoom. **Manga** places the first page on the right and **Comics** on the left. Both advance by two pages. Use **Reverse spread** on the viewer toolbar to swap sides.
+
+**Transparency grid** shows a checkerboard behind transparent pixels. Select a single image outside an archive and press **F2** to rename it while keeping its extension.
+
+In **Settings → Viewing**, set **Canvas columns** to 0 for automatic layout or choose 1–256 columns. Zooming out prioritizes previews near the pointer by default. A 320 × 320 preview uses 400 KiB of pixel data. The default preview budget is 128 MiB within the 512 MiB texture budget. Visible images can exceed these budgets. **Tools → Performance** reports process memory, CPU, I/O, texture usage, pending work and cache hits. Process I/O includes cached reads.

@@ -88,6 +88,7 @@ impl State {
         let language = self.opts.language;
         let inside_archive = self.archive.is_some();
         let saved_destination = self.opts.move_to.as_ref().is_some_and(|path| path.is_dir());
+        let multiple = self.manager.selection.paths.len() > 1;
         let mut row_menu = |response: &Response, path: &Path| {
             if response.clicked() || response.secondary_clicked() {
                 clicked = Some((
@@ -107,6 +108,7 @@ impl State {
                 } else {
                     &[
                         "New folder",
+                        "Rename...",
                         "Select all",
                         "Move...",
                         "Move to last folder",
@@ -114,6 +116,9 @@ impl State {
                     ]
                 };
                 for &label in labels {
+                    if label == "Rename..." && (multiple || path.is_dir()) {
+                        continue;
+                    }
                     if label.ends_with("last folder") && !saved_destination {
                         continue;
                     }
@@ -261,11 +266,14 @@ impl State {
                     }
                     let mut text_left = rect.left() + 6.;
                     if self.opts.thumbnails {
-                        if let Some(Ok((tex, size))) = cache.get(path, true) {
+                        if let Some(Ok((tex, size, transparent))) = cache.get(path, true) {
                             let dst = Rect::from_center_size(
                                 pos2(text_left + 30., rect.center().y),
                                 size * (60. / size.max_elem()),
                             );
+                            if self.opts.checkerboard && transparent {
+                                presentation::checker(ui.painter(), dst, 4.);
+                            }
                             ui.painter().image(
                                 tex.id(),
                                 dst,

@@ -292,7 +292,7 @@ impl LayoutEditor {
                 (piece.src.min.to_vec2() / piece.size).to_pos2(),
                 (piece.src.max.to_vec2() / piece.size).to_pos2(),
             );
-            if let Some(Ok((tex, _))) = cache.get(&piece.path, true) {
+            if let Some(Ok((tex, _, _))) = cache.get(&piece.path, true) {
                 paint.image(tex.id(), rect, uv, Color32::WHITE);
             }
             paint.rect_stroke(

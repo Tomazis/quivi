@@ -8,6 +8,11 @@ const ACTIONS: &[(&str, &str)] = &[
     ("Metadata", "Metadata"),
     ("Combine & split", "Layout"),
     ("Full screen", "Fullscreen"),
+    ("Show spread", "Spread"),
+    ("Reverse spread", "Reverse spread"),
+    ("Transparency grid", "Transparency grid"),
+    ("Previous image", "Previous"),
+    ("Next image", "Next"),
 ];
 
 fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
@@ -53,6 +58,32 @@ fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
             frame(vec2(5., -4.5), vec2(8., 7.));
             frame(vec2(5., 4.5), vec2(8., 7.));
         }
+        7 => {
+            frame(Vec2::ZERO, vec2(18., 15.));
+            line(vec2(0., -7.), vec2(0., 7.));
+        }
+        8 => {
+            for sign in [-1., 1.] {
+                line(vec2(-8. * sign, -3. * sign), vec2(8. * sign, -3. * sign));
+                line(vec2(4. * sign, -7. * sign), vec2(8. * sign, -3. * sign));
+            }
+        }
+        9 => {
+            frame(Vec2::ZERO, Vec2::splat(16.));
+            for offset in [-4., 4.] {
+                painter.rect_filled(
+                    Rect::from_center_size(center + Vec2::splat(offset), Vec2::splat(7.)),
+                    0.,
+                    color,
+                );
+            }
+        }
+        10 | 11 => {
+            let sign = if index == 10 { -1. } else { 1. };
+            for vertical in [-6., 6.] {
+                line(vec2(-3. * sign, vertical), vec2(3. * sign, 0.));
+            }
+        }
         _ => {
             for horizontal in [-1., 1.] {
                 for vertical in [-1., 1.] {
@@ -65,15 +96,21 @@ fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
     }
 }
 pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
-    if !state.opts.toolbar || !state.board || view.width() < 58. || view.height() < 62. {
+    let inset = if state.board { 14. } else { 60. };
+    if !state.opts.toolbar || view.width() < inset + 64. || view.height() < 62. {
         return None;
     }
-    let columns = (((view.width() - 36.) / 34.).floor() as usize).clamp(1, ACTIONS.len());
+    let icons: &[usize] = if state.board {
+        &[0, 1, 2, 3, 4, 5, 9, 6]
+    } else {
+        &[10, 11, 0, 1, 2, 7, 8, 9, 4, 5, 6]
+    };
+    let columns = (((view.width() - inset - 24.) / 34.).floor() as usize).clamp(1, icons.len());
     let size = vec2(
         columns as f32 * 34. + 10.,
-        ACTIONS.len().div_ceil(columns) as f32 * 34. + 10.,
+        icons.len().div_ceil(columns) as f32 * 34. + 10.,
     );
-    let bounds = Rect::from_min_size(view.right_top() + vec2(-size.x - 14., 14.), size);
+    let bounds = Rect::from_min_size(view.right_top() + vec2(-size.x - inset, 14.), size);
     let hovered = ctx
         .pointer_hover_pos()
         .is_some_and(|position| bounds.contains(position));
@@ -94,11 +131,12 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
                 Stroke::new(1_f32, Color32::from_gray(88)),
                 StrokeKind::Inside,
             );
-            for (index, &(command, tip)) in ACTIONS.iter().enumerate() {
+            for (slot, &index) in icons.iter().enumerate() {
+                let (command, tip) = ACTIONS[index];
                 let center = panel.min
                     + vec2(
-                        22. + 34. * (index % columns) as f32,
-                        22. + 34. * (index / columns) as f32,
+                        22. + 34. * (slot % columns) as f32,
+                        22. + 34. * (slot / columns) as f32,
                     );
                 let rect = Rect::from_center_size(center, Vec2::splat(32.));
                 let response = ui
@@ -108,6 +146,9 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
                     || (index == 4 && state.info)
                     || (index == 5 && state.join)
                     || (index == 6 && state.full)
+                    || (index == 7 && state.opts.spread)
+                    || (index == 8 && state.opts.rtl)
+                    || (index == 9 && state.opts.checkerboard)
                 {
                     ui.painter()
                         .rect_filled(rect, 8., Color32::from_rgb(43, 101, 135));

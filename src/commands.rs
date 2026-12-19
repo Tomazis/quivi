@@ -9,6 +9,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Paste image",
             "Copy file path",
             "Delete",
+            "Rename...",
             "Delete image",
             "Delete archive",
             "Move...",
@@ -49,6 +50,8 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Fit window",
             "Reset zoom and position",
             "Show spread",
+            "Reverse spread",
+            "Transparency grid",
             "Fit half of wide pages",
             "Rotate clockwise",
             "Rotate counter clockwise",
@@ -64,6 +67,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Combine & split",
         ],
     ),
+    ("Reading", &["Single page", "Webtoon", "Manga", "Comics"]),
     (
         "Favorites",
         &[
@@ -81,6 +85,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "Split image...",
             "Find similar",
             "Find duplicates",
+            "Performance",
         ],
     ),
     (
@@ -210,11 +215,40 @@ impl State {
             "Metadata" => self.info = !self.info,
             "Combine & split" => self.join = !self.join,
             "Canvas toolbar" => self.opts.toolbar = !self.opts.toolbar,
+            "Performance" => self.performance.open = !self.performance.open,
+            "Transparency grid" => self.opts.checkerboard = !self.opts.checkerboard,
+            "Reverse spread" => {
+                if self.board {
+                    self.toggle_view()
+                }
+                self.opts.webtoon = false;
+                self.opts.half_width = false;
+                self.opts.spread = true;
+                self.opts.rtl = !self.opts.rtl;
+                self.reset()
+            }
+            "Single page" | "Webtoon" | "Manga" | "Comics" => {
+                if self.board {
+                    self.toggle_view()
+                }
+                self.waiting = false;
+                self.opts.webtoon = cmd == "Webtoon";
+                self.opts.spread = matches!(cmd, "Manga" | "Comics");
+                self.opts.rtl = cmd == "Manga";
+                self.opts.half_width = false;
+                self.rotation = 0;
+                self.fit = if self.opts.spread { 0 } else { self.opts.fit };
+                self.reset()
+            }
+            "Rename..." => self.begin_rename(),
             "Context menu" => {
-                self.reading.context = Some(
-                    ctx.pointer_hover_pos()
-                        .unwrap_or(ctx.screen_rect().center()),
-                )
+                self.reading.context = current.map(|path| {
+                    (
+                        ctx.pointer_hover_pos()
+                            .unwrap_or(ctx.screen_rect().center()),
+                        path,
+                    )
+                })
             }
             label if crate::reading::PAN.contains(&label) => self.move_page(label),
             "Zoom in" | "Zoom out" => {
@@ -234,6 +268,7 @@ impl State {
                 if cmd != "Fit width" {
                     self.opts.half_width = false;
                 }
+                self.opts.webtoon = false;
                 self.fit = options::FIT
                     .iter()
                     .position(|fit_label| *fit_label == cmd)
@@ -251,6 +286,7 @@ impl State {
                 if self.board {
                     self.toggle_view()
                 }
+                self.opts.webtoon = false;
                 self.opts.half_width = !self.opts.half_width;
                 self.opts.spread = false;
                 self.fit = self.opts.initial_fit();
@@ -260,6 +296,7 @@ impl State {
                 if self.board {
                     self.toggle_view()
                 }
+                self.opts.webtoon = false;
                 self.opts.spread = !self.opts.spread;
                 if self.opts.half_width {
                     self.opts.half_width = false;
@@ -352,6 +389,13 @@ impl State {
                                 "File list" => !self.hide_files,
                                 "Full screen" => self.full,
                                 "Show spread" => self.opts.spread,
+                                "Transparency grid" => self.opts.checkerboard,
+                                "Performance" => self.performance.open,
+                                "Reverse spread" => self.opts.spread && self.opts.rtl,
+                                "Webtoon" => self.opts.webtoon,
+                                "Manga" => self.opts.spread && self.opts.rtl,
+                                "Comics" => self.opts.spread && !self.opts.rtl,
+                                "Single page" => !self.opts.spread && !self.opts.webtoon,
                                 "Fit half of wide pages" => self.opts.half_width,
                                 "Canvas" => self.board,
                                 "Canvas toolbar" => self.opts.toolbar,
@@ -372,6 +416,7 @@ impl State {
                                 "Play / pause" => self.player.available(),
                                 "Open selected directory" => self.selected_dir.is_some(),
                                 "Delete" => self.archive.is_none() && self.has_selection(),
+                                "Rename..." => self.rename_target().is_some(),
                                 "Delete image" => {
                                     self.archive.is_none()
                                         && !self.waiting
@@ -407,7 +452,9 @@ impl State {
                                 | "Add image to layout" => !self.waiting && !self.files.is_empty(),
                                 _ => true,
                             };
-                            let caption = if label == "Options..." && self.opts.language == 0 {
+                            let caption = if label == "Canvas toolbar" {
+                                self.tr("Quick toolbar")
+                            } else if label == "Options..." && self.opts.language == 0 {
                                 "Settings…".into()
                             } else {
                                 self.tr(label)

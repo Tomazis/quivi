@@ -21,7 +21,7 @@ pub struct Reading {
     pub limits: Vec2,
     pub shift: f32,
     pub edge_steps: i32,
-    pub context: Option<Pos2>,
+    pub context: Option<(Pos2, PathBuf)>,
     pub idle_since: f64,
     pub theme: Option<Theme>,
     pub panning: bool,
@@ -75,7 +75,7 @@ impl State {
             1 => self.reading.viewport[axis] * 0.85,
             _ => self.reading.viewport[axis],
         };
-        if self.board {
+        if self.board || self.opts.webtoon {
             let mut delta = Vec2::ZERO;
             delta[axis] = distance * sign;
             self.pan += delta;
@@ -132,7 +132,7 @@ impl State {
         }
     }
     pub fn image_context(&mut self, ctx: &Context) {
-        let Some(position) = self.reading.context else {
+        let Some((position, target)) = self.reading.context.clone() else {
             return;
         };
         if self.files.is_empty() {
@@ -157,9 +157,12 @@ impl State {
                             "Copy image",
                             "Paste image",
                             "Copy file path",
+                            "Rename...",
                             "Delete image",
                         ] {
-                            if label == "Delete image" && self.archive.is_some() {
+                            if matches!(label, "Rename..." | "Delete image")
+                                && self.archive.is_some()
+                            {
                                 continue;
                             }
                             let title = if label == "Canvas" {
@@ -185,6 +188,12 @@ impl State {
             self.reading.context = None;
         }
         if let Some(command) = action {
+            let Some(index) = self.files.iter().position(|path| path == &target) else {
+                return;
+            };
+            if self.index != index {
+                self.select(index);
+            }
             if command == "Metadata" {
                 self.info = true
             } else {

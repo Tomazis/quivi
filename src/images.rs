@@ -99,7 +99,7 @@ pub fn extract(path: &Path) -> Result<tempfile::TempDir> {
     Ok(dir)
 }
 type Key = (PathBuf, bool);
-type Loaded = std::result::Result<(TextureHandle, Vec2), String>;
+type Loaded = std::result::Result<(TextureHandle, Vec2, bool), String>;
 pub struct CanvasCache {
     pub limit: usize,
     pub backward: bool,
@@ -136,8 +136,13 @@ impl CanvasCache {
         })
     }
 }
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub struct Cache {
+    preview_side: Arc<AtomicU32>,
+    preview_budget: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub decoded: u64,
     generation: Arc<AtomicU64>,
     missing: HashSet<PathBuf>,
     wake: Arc<Condvar>,
@@ -148,18 +153,75 @@ pub struct Cache {
     clock: u64,
     requested: Vec<Key>,
 }
+fn prepare_image(image: image::DynamicImage, limit: u32) -> (ColorImage, bool) {
+    let mut pixels = image.into_rgba8();
+    let transparent = pixels.pixels().any(|pixel| pixel[3] != 255);
+    if pixels.width().max(pixels.height()) > limit {
+        // Resize premultiplied colours so hidden RGB cannot bleed into translucent edges.
+        if transparent {
+            for pixel in pixels.pixels_mut() {
+                let alpha = pixel[3] as u16;
+                for channel in &mut pixel.0[..3] {
+                    *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+                }
+            }
+        }
+        pixels = image::DynamicImage::ImageRgba8(pixels)
+            .thumbnail(limit, limit)
+            .into_rgba8();
+        let size = [pixels.width() as usize, pixels.height() as usize];
+        return (
+            ColorImage::from_rgba_premultiplied(size, &pixels),
+            transparent,
+        );
+    }
+    (
+        ColorImage::from_rgba_unmultiplied(
+            [pixels.width() as usize, pixels.height() as usize],
+            &pixels,
+        ),
+        transparent,
+    )
+}
 impl Cache {
+    pub fn configure(&mut self, side: u32, budget: usize) {
+        self.preview_budget = budget * 1024 * 1024;
+        if self.preview_side.swap(side, Ordering::Relaxed) != side {
+            self.cancel_pending();
+            self.entries.retain(|(_, small), _| !*small);
+        }
+    }
+    pub fn usage(&self) -> (usize, usize, usize, usize, usize) {
+        let mut previews = 0;
+        let mut preview_bytes = 0;
+        let mut full = 0;
+        let mut full_bytes = 0;
+        for ((_, small), (loaded, _)) in &self.entries {
+            if let Ok((texture, _, _)) = loaded {
+                if *small {
+                    previews += 1;
+                    preview_bytes += texture.byte_size()
+                } else {
+                    full += 1;
+                    full_bytes += texture.byte_size()
+                }
+            }
+        }
+        (previews, preview_bytes, full, full_bytes, self.busy.len())
+    }
     pub fn refresh(&mut self) {
         self.entries.clear();
     }
     pub fn new(ctx: Context) -> Self {
         let (tx, rx) = mpsc::channel();
+        let preview_side = Arc::new(AtomicU32::new(320));
         let generation = Arc::new(AtomicU64::new(0));
         let queue = Arc::new(Mutex::new(Vec::<(u64, Key)>::new()));
         let wake = Arc::new(Condvar::new());
         for _ in 0..3 {
             let ready = wake.clone();
             let current = generation.clone();
+            let side = preview_side.clone();
             let worker_queue = queue.clone();
             let tx = tx.clone();
             let ctx = ctx.clone();
@@ -180,21 +242,16 @@ impl Cache {
                     .map(|im| {
                         let size = vec2(im.width() as f32, im.height() as f32);
                         let max = if key.1 {
-                            320
+                            side.load(Ordering::Relaxed)
                         } else {
                             ctx.input(|input| input.max_texture_side.min(8192) as u32)
                         };
-                        let im = if im.width().max(im.height()) > max {
-                            im.thumbnail(max, max)
-                        } else {
-                            im
-                        };
-                        let pixels = im.into_rgba8();
-                        let img = ColorImage::from_rgba_unmultiplied(
-                            [pixels.width() as _, pixels.height() as _],
-                            &pixels,
-                        );
-                        (ctx.load_texture("photo", img, TextureOptions::LINEAR), size)
+                        let (pixels, transparent) = prepare_image(im, max);
+                        (
+                            ctx.load_texture("photo", pixels, TextureOptions::LINEAR),
+                            size,
+                            transparent,
+                        )
                     })
                     .map_err(|error| error.to_string());
                 if tx.send((ticket, key, result)).is_err() {
@@ -204,6 +261,11 @@ impl Cache {
             });
         }
         Self {
+            preview_side,
+            preview_budget: 128 * 1024 * 1024,
+            hits: 0,
+            misses: 0,
+            decoded: 0,
             generation,
             missing: Default::default(),
             wake,
@@ -222,6 +284,7 @@ impl Cache {
             if ticket != self.generation.load(Ordering::Relaxed) {
                 continue;
             }
+            self.decoded += 1;
             self.busy.remove(&key);
             // A completed job may already be off screen. Only get() pins a texture.
             self.entries.insert(key, (value, self.clock - 1));
@@ -230,14 +293,22 @@ impl Cache {
     pub fn get(&mut self, path: &Path, small: bool) -> Option<Loaded> {
         let key = (path.to_owned(), small);
         if let Some((loaded, last_used)) = self.entries.get_mut(&key) {
+            self.hits += 1;
             *last_used = self.clock;
             return Some(loaded.clone());
         }
+        self.misses += 1;
         self.missing.insert(path.to_owned());
         if self.requested.len() < 64 {
             self.requested.push(key)
         }
         None
+    }
+    pub fn resident_full(&self, path: &Path) -> Option<Loaded> {
+        self.entries
+            .get(&(path.to_owned(), false))
+            .filter(|(result, _)| result.is_ok())
+            .map(|(result, _)| result.clone())
     }
     pub fn cancel_pending(&mut self) {
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -265,6 +336,7 @@ impl Cache {
     }
     fn trim(&mut self, canvas: Option<&CanvasCache>) {
         let mut bytes = 0;
+        let mut preview_bytes = 0;
         let mut items = self.entries.iter_mut().collect::<Vec<_>>();
         // Keep visible textures first, then the end of the sorted list we are approaching.
         items.sort_by_cached_key(|((path, _), (_, last_used))| {
@@ -275,16 +347,23 @@ impl Cache {
             )
         });
         let mut kept = HashSet::new();
-        for ((path, _), (loaded, last_used)) in items {
-            let size = loaded.as_ref().map_or(0, |(tex, _)| tex.byte_size());
+        for ((path, small), (loaded, last_used)) in items {
+            let size = loaded.as_ref().map_or(0, |(tex, _, _)| tex.byte_size());
             let over_limit =
                 canvas.is_some_and(|policy| kept.len() >= policy.limit && !kept.contains(path));
-            if *last_used != self.clock && (over_limit || bytes + size > 512 * 1024 * 1024) {
+            if *last_used != self.clock
+                && (over_limit
+                    || (*small && preview_bytes + size > self.preview_budget)
+                    || bytes + size > 512 * 1024 * 1024)
+            {
                 *last_used = 0;
                 continue;
             }
             if canvas.is_some() {
                 kept.insert(path);
+            }
+            if *small {
+                preview_bytes += size;
             }
             bytes += size;
         }
@@ -315,8 +394,42 @@ mod canvas_tests {
         assert!(!cache.entries.contains_key(&key));
         assert_eq!(cache.missing_count(), 0);
     }
+    #[test]
+    fn translucent_thumbnail_has_no_hidden_blue() {
+        let pixels = image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).unwrap();
+        let (preview, transparent) = prepare_image(image::DynamicImage::ImageRgba8(pixels), 1);
+        assert!(transparent);
+        let [red, _, blue, alpha] = preview.pixels[0].to_array();
+        assert_eq!(blue, 0);
+        assert_eq!(red, alpha);
+        assert!((127..=128).contains(&alpha));
+    }
+    #[test]
+    fn continuous_strip_clamps_both_ends() {
+        let (mut cache, _) = fixture();
+        let mut state = crate::State::default();
+        state.files = ["z.png", "m.png", "b.png", "a.png"]
+            .map(PathBuf::from)
+            .to_vec();
+        state.zoom = 1.;
+        let view = Rect::from_min_size(Pos2::ZERO, vec2(100., 180.));
+        for (delta, anchor) in [(-120., 1), (-500., 2), (500., 0)] {
+            let pages = state.webtoon_pages(view, &mut cache, vec2(0., delta));
+            assert_eq!(state.index, anchor);
+            assert!(pages[0].1.top() <= 0.);
+            assert!(pages.last().unwrap().1.bottom() >= 180.);
+            assert!(pages
+                .windows(2)
+                .all(|pair| pair[0].1.bottom() == pair[1].1.top()));
+        }
+    }
     fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {
+            preview_side: Arc::new(AtomicU32::new(320)),
+            preview_budget: 128 * 1024 * 1024,
+            hits: 0,
+            misses: 0,
+            decoded: 0,
             generation: Default::default(),
             missing: Default::default(),
             wake: Default::default(),
@@ -341,7 +454,7 @@ mod canvas_tests {
             );
             cache.entries.insert(
                 (path.into(), true),
-                (Ok((tex, Vec2::splat(2.))), 5 - index as u64),
+                (Ok((tex, Vec2::splat(2.), false)), 5 - index as u64),
             );
         }
         (cache, canvas)

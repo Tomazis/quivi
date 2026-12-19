@@ -42,6 +42,12 @@ pub struct Options {
     pub marks: Vec<PathBuf>,
     pub zoom_click: bool,
     pub cache: usize,
+    pub columns: usize,
+    pub checkerboard: bool,
+    pub webtoon: bool,
+    pub nearest_first: bool,
+    pub preview_mib: usize,
+    pub preview_side: u32,
     pub hide_files: bool,
     #[serde(default)]
     pub shortcuts_version: u8,
@@ -101,8 +107,14 @@ impl Default for Options {
             marks: vec![],
             zoom_click: false,
             cache: 256,
+            columns: 0,
+            checkerboard: true,
+            webtoon: false,
+            nearest_first: true,
+            preview_mib: 128,
+            preview_side: 320,
             hide_files: false,
-            shortcuts_version: 1,
+            shortcuts_version: 2,
             automatic_updates: false,
             checked_at: 0,
             move_to: None,
@@ -148,6 +160,7 @@ fn default_keys() -> BTreeMap<String, String> {
         ("Delete", "Delete"),
         ("Ctrl+A", "Select all"),
         ("Ctrl+Shift+N", "New folder"),
+        ("F2", "Rename..."),
         ("Ctrl+N", "Move..."),
         ("Tab", "File list"),
     ]
@@ -187,6 +200,9 @@ pub fn load() -> Options {
         {
             options.fit = options.fit.min(FIT.len() - 1);
             options.cache = options.cache.clamp(1, 10000);
+            options.columns = options.columns.min(256);
+            options.preview_mib = options.preview_mib.clamp(8, 512);
+            options.preview_side = options.preview_side.clamp(64, 512);
             if options.shortcuts_version == 0 {
                 options.shortcuts_version = 1;
                 for key in ["Delete", "Ctrl+A", "Ctrl+Shift+N"] {
@@ -197,6 +213,13 @@ pub fn load() -> Options {
                             .or_insert_with(|| command.clone());
                     }
                 }
+            }
+            if options.shortcuts_version < 2 {
+                options
+                    .keys
+                    .entry("F2".into())
+                    .or_insert_with(|| "Rename...".into());
+                options.shortcuts_version = 2;
             }
             options.portable = portable;
             return options;
@@ -387,6 +410,9 @@ impl State {
             if options.fit != self.opts.fit {
                 options.half_width = false;
             }
+            if self.opts.columns != options.columns {
+                self.camera = None;
+            }
             self.opts = options.clone();
             self.zoom_click = options.zoom_click;
             self.canvas_cache.limit = options.cache;
@@ -467,7 +493,12 @@ fn settings_tab(
                 }
             });
             for (flag, label) in [
-                (&mut options.toolbar, "Canvas toolbar"),
+                (&mut options.toolbar, "Quick toolbar"),
+                (&mut options.checkerboard, "Transparency grid"),
+                (
+                    &mut options.nearest_first,
+                    "Load previews near the pointer first",
+                ),
                 (&mut options.automatic_updates, "Check for updates daily"),
                 (&mut options.separate, "Separate favorites and placeholders"),
                 (&mut options.thumbnails, "Thumbnails"),
@@ -520,6 +551,34 @@ fn settings_tab(
                         .suffix(" images"),
                 );
             });
+            ui.horizontal(|ui| {
+                ui.label(translate("Canvas columns"));
+                ui.add(DragValue::new(&mut options.columns).range(0..=256));
+                if options.columns == 0 {
+                    ui.weak(translate("Automatic"));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(translate("Preview cache"));
+                ui.add(
+                    DragValue::new(&mut options.preview_mib)
+                        .range(8..=512)
+                        .suffix(" MiB"),
+                );
+                ui.label(translate("Long edge"));
+                ui.add(
+                    DragValue::new(&mut options.preview_side)
+                        .range(64..=512)
+                        .suffix(" px"),
+                );
+            });
+            let estimate =
+                options.preview_side as f64 * options.preview_side as f64 * 4. / 1048576.;
+            ui.weak(format!(
+                "{} · {:.2} MiB",
+                translate("Square preview"),
+                estimate
+            ));
             ui.weak(local(
                 "Visible images stay loaded. Texture budget: 512 MiB.",
             ));

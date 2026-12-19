@@ -212,7 +212,7 @@ impl State {
                         for index in range {
                             let (tag, path) = &search.rows[index];
                             ui.horizontal(|ui| {
-                                if let Some(Ok((tex, _))) = cache.get(path, true) {
+                                if let Some(Ok((tex, _, _))) = cache.get(path, true) {
                                     ui.add(Image::new(&tex).max_size(vec2(50., 50.)));
                                 }
                                 if ui

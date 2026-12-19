@@ -163,7 +163,7 @@ impl State {
             ui.set_max_width(470.);
             ui.heading(self.tr("Set as wallpaper..."));
             let ready = match cache.get(&wallpaper.path, false) {
-                Some(Ok((texture, size))) => {
+                Some(Ok((texture, size, _))) => {
                     wallpaper.preview(ui, texture.id(), size);
                     true
                 }

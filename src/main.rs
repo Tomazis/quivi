@@ -8,6 +8,8 @@ mod folder_load;
 mod icons;
 mod images;
 mod management;
+mod performance;
+mod presentation;
 mod reading;
 mod updates;
 mod wallpaper;
@@ -78,6 +80,8 @@ struct Viewer {
 }
 #[derive(Default)]
 struct State {
+    performance: performance::Performance,
+    preview_focus: Option<Pos2>,
     reading: reading::Reading,
     opts: options::Options,
     saved: options::Options,
@@ -226,6 +230,7 @@ impl State {
     fn reset(&mut self) {
         self.reading.start = true;
         self.reading.edge_steps = 0;
+        self.preview_focus = None;
         self.zoom = 1.;
         self.pan = Vec2::ZERO;
         self.center_board()
@@ -233,7 +238,7 @@ impl State {
     fn center_board(&mut self) {
         let file_count = self.grid_count();
         if self.board && file_count > 0 {
-            let cols = (file_count as f32).sqrt().ceil() as usize;
+            let cols = self.column_count(file_count);
             self.pan = vec2(
                 (cols as f32 - 1.) * 0.5 - (self.index % cols) as f32,
                 (file_count.div_ceil(cols) as f32 - 1.) * 0.5 - (self.index / cols) as f32,
@@ -434,6 +439,7 @@ impl eframe::App for Viewer {
         let cache = &mut self.cache;
         options::set_language(state.opts.language);
         state.appearance(ctx);
+        cache.configure(state.opts.preview_side, state.opts.preview_mib);
         cache.begin();
         state.archive_progress(ctx);
         if state.loading.is_none() {
@@ -631,7 +637,7 @@ impl eframe::App for Viewer {
                         let dimensions = match size {
                             Some(size) => format!("{} × {} px", size.x, size.y),
                             None => match cache.get(&path, state.board) {
-                                Some(Ok((_, size))) => {
+                                Some(Ok((_, size, _))) => {
                                     state.status_size = Some((state.index, size));
                                     format!("{} × {} px", size.x, size.y)
                                 }
@@ -702,6 +708,7 @@ impl eframe::App for Viewer {
         } else {
             None
         };
+        let frame_index = state.index;
         let frame_id = state.player.tick(ctx, animated, state.opts.autoplay);
         let mut mouse_command = None;
         let bg = if state.opts.custom {
@@ -768,6 +775,7 @@ impl eframe::App for Viewer {
                     && state.editor.incoming.is_none()
                 {
                     if state.board {
+                        state.preview_focus = None;
                         state.canvas_cache.pan(response.drag_delta())
                     }
                     ctx.set_cursor_icon(CursorIcon::Grabbing);
@@ -781,6 +789,10 @@ impl eframe::App for Viewer {
                     let factor = ui.input(|input| {
                         if input.modifiers.ctrl {
                             input.zoom_delta()
+                        } else if !state.board && state.opts.webtoon {
+                            page_scroll = input.smooth_scroll_delta.y;
+                            horizontal = input.smooth_scroll_delta.x;
+                            1.
                         } else if !state.board && input.modifiers.shift {
                             horizontal = input.smooth_scroll_delta.x + input.smooth_scroll_delta.y;
                             1.
@@ -794,17 +806,36 @@ impl eframe::App for Viewer {
                         }
                     });
                     state.zoom = (old * factor).clamp(if state.board { 0.25 } else { 0.03 }, 64.);
-                    let cursor_offset = mouse - view.center();
+                    if state.board && factor != 1. {
+                        state.preview_focus = Some(mouse);
+                    }
+                    let cursor_offset = mouse
+                        - if !state.board && state.opts.webtoon {
+                            view.center_top()
+                        } else {
+                            view.center()
+                        };
                     state.pan = cursor_offset - (cursor_offset - state.pan) * (state.zoom / old);
                 }
+                let strip = !state.board && state.opts.webtoon;
+                let pages = if strip {
+                    let visible = state.webtoon_pages(view, cache, vec2(horizontal, page_scroll));
+                    if state.index != frame_index {
+                        ctx.request_repaint();
+                    }
+                    visible
+                } else {
+                    vec![]
+                };
                 let rotation = if state.board { 0 } else { state.rotation };
-                let spread = !state.board && state.opts.spread && state.index + 1 < file_count;
+                let spread =
+                    !strip && !state.board && state.opts.spread && state.index + 1 < file_count;
                 let mut cells = [view; 2];
-                if !state.board {
+                if !state.board && !strip {
                     let mut sizes = [Vec2::ZERO; 2];
                     for page_index in 0..=spread as usize {
                         let path = &state.files[state.index + page_index];
-                        if let Some(Ok((_, size))) =
+                        if let Some(Ok((_, size, _))) =
                             cache.get(path, false).or_else(|| cache.get(path, true))
                         {
                             sizes[page_index] = rotated(size, rotation)
@@ -865,7 +896,7 @@ impl eframe::App for Viewer {
                 }
                 let center = view.center() + state.pan;
                 let grid_count = state.grid_count();
-                let cols = (grid_count as f32).sqrt().ceil() as usize;
+                let cols = state.column_count(grid_count);
                 let step = 260. * state.zoom;
                 let origin =
                     center - vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step * 0.5;
@@ -873,16 +904,24 @@ impl eframe::App for Viewer {
                 let mut over = None;
 
                 let range = if state.board {
-                    let row = |screen_y: f32| {
-                        (((screen_y - origin.y) / step).floor().max(0.) as usize)
-                            .min(file_count.div_ceil(cols))
-                    };
-                    (row(view.top()) * cols).min(file_count)
-                        ..((row(view.bottom()) + 1) * cols).min(file_count)
+                    presentation::visible_cells(
+                        view,
+                        origin,
+                        step,
+                        cols,
+                        file_count,
+                        if state.opts.nearest_first {
+                            Some(state.preview_focus.unwrap_or(view.center()))
+                        } else {
+                            None
+                        },
+                    )
+                } else if strip {
+                    pages.iter().map(|(index, _)| *index).collect()
                 } else {
-                    state.index..state.index + 1 + spread as usize
+                    (state.index..state.index + 1 + spread as usize).collect()
                 };
-                for index in range {
+                for (offset, index) in range.into_iter().enumerate() {
                     let path = &state.files[index];
                     let cell = if state.board {
                         Rect::from_center_size(
@@ -892,7 +931,11 @@ impl eframe::App for Viewer {
                             Vec2::splat(step * 0.955),
                         )
                     } else {
-                        cells[index - state.index]
+                        if strip {
+                            pages[offset].1
+                        } else {
+                            cells[index - state.index]
+                        }
                     };
                     if state.board {
                         if !view.intersects(cell) {
@@ -927,10 +970,10 @@ impl eframe::App for Viewer {
                         if !small {
                             cache.get(path, true)
                         } else {
-                            None
+                            cache.resident_full(path)
                         }
                     }) {
-                        Some(Ok((tex, size))) => {
+                        Some(Ok((tex, size, transparent))) => {
                             let size = rotated(size, rotation);
                             let scale = (cell.width() / size.x).min(cell.height() / size.y);
                             state.sources.push((
@@ -938,7 +981,14 @@ impl eframe::App for Viewer {
                                 index,
                                 DragSource::Image,
                             ));
-                            let id = if index == state.index {
+                            if state.opts.checkerboard && transparent {
+                                presentation::checker(
+                                    paint,
+                                    Rect::from_center_size(cell.center(), size * scale),
+                                    if state.board { 6. } else { 10. },
+                                );
+                            }
+                            let id = if index == frame_index {
                                 frame_id.unwrap_or(tex.id())
                             } else {
                                 tex.id()
@@ -1000,6 +1050,7 @@ impl eframe::App for Viewer {
                         if matches!(
                             action.as_str(),
                             "Context menu"
+                                | "Rename..."
                                 | "Delete"
                                 | "Delete image"
                                 | "Move..."
@@ -1014,13 +1065,20 @@ impl eframe::App for Viewer {
                                 | "Add placeholder"
                         ) {
                             let Some(index) = over else { continue };
+                            if action == "Context menu" {
+                                state.reading.context = response
+                                    .interact_pointer_pos()
+                                    .map(|position| (position, state.files[index].clone()));
+                                continue;
+                            }
+                            if strip && index != state.index {
+                                state.pan.y = 0.;
+                            }
                             state.clear_selection();
                             state.index = index;
                             state.reveal = true;
                         }
-                        if action == "Context menu" {
-                            state.reading.context = response.interact_pointer_pos();
-                        } else if action != "None" {
+                        if action != "None" {
                             mouse_command = Some(action)
                         }
                     }
@@ -1036,7 +1094,7 @@ impl eframe::App for Viewer {
                 } else if !state.board {
                     let close = ui
                         .put(
-                            Rect::from_min_size(view.right_top() + vec2(-44., 10.), vec2(34., 34.)),
+                            Rect::from_min_size(view.right_top() + vec2(-49., 19.), vec2(34., 34.)),
                             Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
                                 .fill(Color32::from_gray(48)),
                         )
@@ -1049,7 +1107,11 @@ impl eframe::App for Viewer {
                     } else if response.double_clicked() {
                         state.double_click(
                             response.interact_pointer_pos().unwrap_or(view.center())
-                                - view.center(),
+                                - if strip {
+                                    view.center_top()
+                                } else {
+                                    view.center()
+                                },
                         )
                     }
                     for index in [
@@ -1066,6 +1128,7 @@ impl eframe::App for Viewer {
             }
         }
         state.image_context(ctx);
+        state.performance.show(ctx, cache);
         state.results(ctx, cache);
         if copy
             && !ctx.output(|output| {
