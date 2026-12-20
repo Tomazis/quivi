@@ -57,6 +57,7 @@ fn main() -> eframe::Result {
                 cache: Cache::new(ctx.clone()),
                 state: State::default(),
             };
+            app.tabs.listen(ctx);
             let state = &mut app.state;
             state.opts = options::load();
             state.saved = state.opts.clone();
@@ -69,7 +70,7 @@ fn main() -> eframe::Result {
             }
             state.reset();
             let mut paths: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-            if paths.is_empty() && !state.opts.start.is_empty() {
+            if !app.tabs.detached_start() && paths.is_empty() && !state.opts.start.is_empty() {
                 paths.push(PathBuf::from(&state.opts.start))
             }
             state.open(paths);

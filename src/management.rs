@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub struct Selection {
     pub paths: BTreeSet<PathBuf>,
     pub anchor: Option<PathBuf>,

@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Piece {
     path: PathBuf,
     src: Rect,
@@ -35,7 +35,7 @@ impl Piece {
             .into_rgba8())
     }
 }
-#[derive(Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub struct LayoutEditor {
     pub output_name: String,
     pub feedback: String,

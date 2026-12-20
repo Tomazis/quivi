@@ -82,7 +82,7 @@ The file list and canvas share navigation thumbnails. After a larger texture is 
 
 ## Tabs, comparison and export
 
-Use **+** or **Ctrl+T** to open a tab. The menu next to **+** opens multiple files or folders in separate tabs. Middle-click a file or folder in Files, or choose **Open in new tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle tabs. Close a tab with its × button or a middle click. **Ctrl+F4** quits Quivi. **Side by side** shows two tabs. Right-click a different tab to choose it as the second pane. Click a pane to give it keyboard and sidebar focus.
+Use **+** or **Ctrl+T** to open a tab. The menu next to **+** opens multiple files or folders in separate tabs. Middle-click a file or folder in Files, or choose **Open in new tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle tabs. Hover over a tab to show ×, or middle-click it to close. **Ctrl+F4** quits Quivi. Drag along the strip to reorder tabs. Drop over the left, right, top or bottom of the canvas to split the view. Drop in the center to return to one pane. Press Esc to cancel. Drop outside Quivi to detach a tab, or onto another window running the same executable to transfer it. Moving the last tab closes its source window after acknowledgment.
 
 On the canvas, Ctrl-click toggles an image, Shift-click selects a range and Shift-drag draws a selection box. Ctrl+A selects images only when the canvas has focus. Right-click two selected images and choose **Compare** to open them side by side. The original canvas stays open.
 

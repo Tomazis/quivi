@@ -1,6 +1,6 @@
 use super::*;
 use arboard::{Clipboard, ImageData};
-#[derive(Default, Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(serde::Serialize, serde::Deserialize, Default, Copy, Clone, PartialEq, Eq, Debug)]
 pub enum Sort {
     #[default]
     Name,

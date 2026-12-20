@@ -1,4 +1,6 @@
 use super::*;
+mod drag;
+mod transfer;
 
 // The active document lives in Viewer.state. All other slots own independent
 // scans, camera positions, layouts and selections, sharing one texture cache.
@@ -8,6 +10,10 @@ pub struct Tabs {
     paired: Option<usize>,
     other_rect: Option<Rect>,
     reveal: bool,
+    drag: drag::Drag,
+    transport: transfer::Transport,
+    vertical: bool,
+    reversed: bool,
 }
 impl Default for Tabs {
     fn default() -> Self {
@@ -17,6 +23,10 @@ impl Default for Tabs {
             paired: None,
             other_rect: None,
             reveal: false,
+            drag: Default::default(),
+            transport: Default::default(),
+            vertical: false,
+            reversed: false,
         }
     }
 }
@@ -89,6 +99,9 @@ impl Tabs {
         self.other_rect = None;
         self.reveal = true;
     }
+    pub fn listen(&mut self, ctx: &Context) {
+        self.transport.listen(ctx);
+    }
     fn apply(&mut self, state: &mut State, action: Action) {
         match action {
             Action::Focus(index) => self.switch(state, index),
@@ -117,6 +130,8 @@ impl Tabs {
             }
             Action::Single => self.paired = None,
             Action::Pair(index) => {
+                self.vertical = false;
+                self.reversed = false;
                 if index != self.active {
                     self.paired = Some(index)
                 }
@@ -160,6 +175,7 @@ impl Tabs {
             state.command("Quit", ctx);
             return;
         }
+        self.poll_transfers(ctx, state);
         if let Some(paths) = state.compare.take() {
             let first = self.slots.len();
             for path in paths {
@@ -178,6 +194,7 @@ impl Tabs {
             && state.loading.is_none()
             && state.pending.is_none()
             && state.wallpaper.is_none();
+        let enabled = enabled && !self.transport.busy();
         if enabled && !ctx.wants_keyboard_input() {
             ctx.input_mut(|input| {
                 if input.consume_key(Modifiers::CTRL, Key::T) {
@@ -215,9 +232,8 @@ impl Tabs {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
-                        let split = self.paired.is_some();
-                        let label = if split { "Single view" } else { "Side by side" };
-                        let width = (ui.available_width() - 190.).max(60.);
+                        self.drag.rects.clear();
+                        let width = (ui.available_width() - 84.).max(60.);
                         ScrollArea::horizontal()
                             .id_salt("tab-strip")
                             .max_width(width)
@@ -238,20 +254,18 @@ impl Tabs {
                                             title.clone()
                                         };
                                         ui.push_id(index, |ui| {
-                                            let tab = ui
-                                                .selectable_label(
-                                                    selected,
-                                                    RichText::new(caption).color(if paired {
-                                                        Color32::LIGHT_BLUE
-                                                    } else {
-                                                        ui.visuals().text_color()
-                                                    }),
-                                                )
-                                                .on_hover_text(title);
+                                            let (tab, close) =
+                                                drag::header(ui, caption, selected, paired);
+                                            self.drag.rects.push(tab.rect);
+                                            if tab.drag_started_by(PointerButton::Primary) {
+                                                self.drag.source = Some(index);
+                                            }
+
+                                            let tab = tab.on_hover_text(title);
                                             if selected && self.reveal {
                                                 tab.scroll_to_me(Some(Align::Center));
                                             }
-                                            if tab.middle_clicked() {
+                                            if close || tab.middle_clicked() {
                                                 action = Some(Action::Close(index))
                                             } else if tab.clicked() {
                                                 action = Some(Action::Focus(index))
@@ -263,18 +277,17 @@ impl Tabs {
                                                     action = Some(Action::Pair(index));
                                                     ui.close_menu();
                                                 }
+                                                if self.paired.is_some()
+                                                    && ui.button(local("Single view")).clicked()
+                                                {
+                                                    action = Some(Action::Single);
+                                                    ui.close_menu();
+                                                }
                                                 if ui.button(local("Close tab")).clicked() {
                                                     action = Some(Action::Close(index));
                                                     ui.close_menu();
                                                 }
                                             });
-                                            if ui
-                                                .small_button("×")
-                                                .on_hover_text(local("Close tab"))
-                                                .clicked()
-                                            {
-                                                action = Some(Action::Close(index));
-                                            }
                                             ui.separator();
                                         });
                                     }
@@ -304,22 +317,15 @@ impl Tabs {
                                 }
                             }
                         });
-                        if ui
-                            .add_enabled(self.slots.len() > 1, Button::new(local(label)))
-                            .clicked()
-                        {
-                            action = Some(if split {
-                                Action::Single
-                            } else {
-                                Action::Pair(if self.active > 0 { self.active - 1 } else { 1 })
-                            });
-                        }
+                        self.drag.strip = Some(ui.max_rect());
                     });
                 });
             });
             self.reveal = false;
         }
-        if let Some(action) = action {
+        if self.drag.source.is_some() {
+            self.drag_tab(ctx, state);
+        } else if let Some(action) = action {
             self.apply(state, action);
             ctx.request_repaint();
         }
@@ -333,6 +339,7 @@ impl Tabs {
         cache: &mut Cache,
     ) -> (bool, Rect) {
         let bounds = ui.max_rect();
+        self.drag.canvas = Some(bounds);
         let mut active = bounds;
         let mut adjusting = false;
         let mut draw =
@@ -348,15 +355,9 @@ impl Tabs {
                 );
             };
         if let Some(index) = self.paired {
-            let mut left = bounds;
-            let mut right = bounds;
-            left.max.x = bounds.center().x - 2.;
-            right.min.x = bounds.center().x + 2.;
-            let (current, other) = if self.active < index {
-                (left, right)
-            } else {
-                (right, left)
-            };
+            let (left, right) = drag::halves(bounds, self.vertical);
+            let first = (self.active < index) != self.reversed;
+            let (current, other) = if first { (left, right) } else { (right, left) };
             active = current;
             self.other_rect = Some(other);
             let secondary = self.slots[index].as_mut().unwrap();
@@ -374,7 +375,7 @@ impl Tabs {
             if std::mem::take(&mut secondary.folder_load.changed) {
                 secondary.minimap.invalidate();
             }
-            if self.active < index {
+            if first {
                 draw(cache, state, current, self.active, true);
                 draw(cache, secondary, other, index, false);
             } else {
