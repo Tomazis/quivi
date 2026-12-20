@@ -156,6 +156,10 @@ impl Tabs {
         self.other_rect = None;
     }
     pub fn bar(&mut self, ctx: &Context, state: &mut State) {
+        if ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::F4)) {
+            state.command("Quit", ctx);
+            return;
+        }
         if let Some(paths) = state.compare.take() {
             let first = self.slots.len();
             for path in paths {
@@ -178,8 +182,6 @@ impl Tabs {
             ctx.input_mut(|input| {
                 if input.consume_key(Modifiers::CTRL, Key::T) {
                     action = Some(Action::New(None))
-                } else if input.consume_key(Modifiers::CTRL, Key::F4) {
-                    action = Some(Action::Close(self.active))
                 } else if input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab) {
                     action = Some(Action::Focus(
                         (self.active + self.slots.len() - 1) % self.slots.len(),
@@ -519,6 +521,31 @@ mod tests {
         assert!(state.board);
         assert_eq!(state.files, paths.to_vec());
         Ok(())
+    }
+    #[test]
+    fn ctrl_f4_closes_window_with_both_tabs_intact() {
+        let context = Context::default();
+        let mut state = State::default();
+        let mut tabs = Tabs::default();
+        tabs.apply(&mut state, Action::New(None));
+        tabs.apply(&mut state, Action::Pair(0));
+        let input = RawInput {
+            events: vec![Event::Key {
+                key: Key::F4,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let output = context.run(input, |ctx| tabs.bar(ctx, &mut state));
+        assert!(output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Close)));
+        assert_eq!(tabs.slots.len(), 2);
+        assert_eq!(tabs.paired, Some(0));
     }
     #[test]
     fn tabs_preserve_views_and_close_either_side() {
