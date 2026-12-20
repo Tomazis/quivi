@@ -598,7 +598,7 @@ impl Cache {
 }
 
 #[cfg(test)]
-mod canvas_tests {
+pub(crate) mod canvas_tests {
     use super::*;
     #[test]
     fn old_decode_results_do_not_repopulate_the_cache() {
@@ -849,7 +849,7 @@ mod canvas_tests {
         assert_eq!(cache.missing_count(), 0);
         assert!(cache.requested.is_empty());
     }
-    fn fixture() -> (Cache, CanvasCache) {
+    pub(crate) fn fixture() -> (Cache, CanvasCache) {
         let mut cache = Cache {
             preview_side: Arc::new(AtomicU32::new(320)),
             thumbnails: Default::default(),

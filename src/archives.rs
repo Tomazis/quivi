@@ -172,7 +172,7 @@ impl State {
         self.complete_archive(job, directory);
         self.finish_scan()
     }
-    pub fn archive_progress(&mut self, ctx: &Context) {
+    pub fn archive_progress(&mut self, ctx: &Context, focused: bool) {
         let Some(job) = self.loading.take() else {
             return;
         };
@@ -183,6 +183,11 @@ impl State {
                 self.message = "Archive reader stopped.".into()
             }
             Err(mpsc::TryRecvError::Empty) => {
+                if !focused {
+                    self.loading = Some(job);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(32));
+                    return;
+                }
                 let mut cancel = false;
                 let response = Modal::new(Id::new("archive-progress")).show(ctx, |ui| {
                     ui.horizontal(|ui| {

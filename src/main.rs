@@ -12,6 +12,7 @@ mod minimap;
 mod performance;
 mod presentation;
 mod reading;
+mod tabs;
 mod updates;
 mod wallpaper;
 use icons::Icon;
@@ -52,6 +53,7 @@ fn main() -> eframe::Result {
                 style.visuals.selection.bg_fill = Color32::from_rgb(34, 99, 125)
             });
             let mut app = Viewer {
+                tabs: Default::default(),
                 cache: Cache::new(ctx.clone()),
                 state: State::default(),
             };
@@ -76,6 +78,7 @@ fn main() -> eframe::Result {
     )
 }
 struct Viewer {
+    tabs: tabs::Tabs,
     cache: Cache,
     state: State,
 }
@@ -130,9 +133,14 @@ struct State {
     editor: LayoutEditor,
     sources: Vec<(Rect, usize, DragSource)>,
     drag_origin: Option<(Pos2, usize)>,
+    marquee: Option<Pos2>,
+    list_focus: bool,
+    new_tab: Option<PathBuf>,
+    deferred_open: Option<PathBuf>,
+    compare: Option<[PathBuf; 2]>,
     message: String,
     notice_until: Option<f64>,
-    saving: Option<mpsc::Receiver<String>>,
+    saving: Option<mpsc::Receiver<std::result::Result<Vec<PathBuf>, String>>>,
     archives: Vec<tempfile::TempDir>,
     loading: Option<archives::Job>,
     full: bool,
@@ -237,6 +245,29 @@ impl State {
         self.pan = Vec2::ZERO;
         self.center_board()
     }
+    fn canvas_select(&mut self, index: usize, modifiers: Modifiers) {
+        self.list_focus = false;
+        let selection = &mut self.manager.selection;
+        if !modifiers.ctrl && !modifiers.command && !modifiers.shift {
+            self.clear_selection();
+        } else {
+            for folder in &self.dirs {
+                selection.paths.remove(folder);
+            }
+            if !selection.active
+                || !selection
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|path| self.files.contains(path))
+            {
+                selection.click(&self.files[self.index], &[], &self.files, Modifiers::NONE);
+            }
+            selection.click(&self.files[index], &[], &self.files, modifiers);
+        }
+        self.selected_dir = None;
+        self.index = index;
+        self.reveal = true;
+    }
     fn center_board(&mut self) {
         let file_count = self.grid_count();
         if self.board && file_count > 0 {
@@ -270,6 +301,9 @@ impl State {
     fn open(&mut self, mut paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
+        }
+        if self.files.is_empty() && self.folder.is_none() {
+            self.board = paths[0].is_dir();
         }
         for path in &mut paths {
             if let Ok(abs) = std::path::absolute(&*path) {
@@ -418,32 +452,569 @@ impl State {
         ) {
             self.join = false
         }
-        if let Some((dest, parts)) = self.editor.show(ui, cache, self.saving.is_some()) {
+        if let Some((dest, parts)) = self.editor.show(
+            ui,
+            cache,
+            self.saving.is_some(),
+            self.folder.as_deref().zip(self.archive.as_deref()),
+        ) {
             let items = self.editor.items.clone();
+            let base = self.editor.output_name.clone();
+            self.editor.feedback = local("Saving…");
             let (tx, rx) = mpsc::channel();
             self.saving = Some(rx);
             self.message = "Saving…".into();
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
-                let msg = layout::export(&items, &dest, parts).map_or_else(
-                    |error| format!("Could not save. {error}"),
-                    |_| format!("Saved to {}", dest.display()),
-                );
+                let msg =
+                    layout::export(&items, &dest, parts, &base).map_err(|error| error.to_string());
                 let _ = tx.send(msg);
                 ctx.request_repaint();
             });
         }
     }
 }
+fn draw_document(
+    ui: &mut Ui,
+    ctx: &Context,
+    state: &mut State,
+    cache: &mut Cache,
+    focused: bool,
+) -> bool {
+    let file_count = state.files.len();
+    let animated = if !state.board && !state.waiting {
+        state.files.get(state.index)
+    } else {
+        None
+    };
+    let frame_index = state.index;
+    let frame_id = state.player.tick(ctx, animated, state.opts.autoplay);
+    let mut mouse_command = None;
+    let mut adjusting_columns = false;
+    ui.scope(|ui| {
+        let view = ui.max_rect();
+        let response = ui.allocate_rect(view, Sense::click_and_drag());
+        if response.clicked() || response.drag_started() || response.secondary_clicked() {
+            state.list_focus = false;
+        }
+        state.reading.viewport = view.size();
+        if focused {
+            if let Some(action) = canvas_tools::toolbar(ctx, view, state) {
+                mouse_command = Some(action)
+            }
+            state.idle_pointer(ctx, response.hovered());
+        }
+        let paint = ui.painter();
+        if file_count == 0 && state.folder_load.scanning() {
+            return;
+        }
+        if file_count == 0 || state.waiting {
+            if file_count == 0 && focused {
+                let top = view.center() + vec2(-125., 28.);
+                if ui
+                    .put(
+                        Rect::from_min_size(top, vec2(120., 30.)),
+                        Button::new(local("Open files...")),
+                    )
+                    .clicked()
+                {
+                    state.board = false;
+                    state.command("Open files...", ctx);
+                }
+                if ui
+                    .put(
+                        Rect::from_min_size(top + vec2(130., 0.), vec2(120., 30.)),
+                        Button::new(local("Open folder...")),
+                    )
+                    .clicked()
+                {
+                    state.board = true;
+                    state.command("Open folder...", ctx);
+                }
+            }
+            ui.painter().text(
+                view.center(),
+                Align2::CENTER_CENTER,
+                if state.waiting {
+                    local("Select an image in Files")
+                } else {
+                    local("Drop images, a folder or a ZIP archive here")
+                },
+                FontId::proportional(22.),
+                Color32::LIGHT_GRAY,
+            );
+            return;
+        }
+        if focused {
+            adjusting_columns = canvas_tools::column_slider(ctx, view, state);
+        }
+        if state.board
+            && response.drag_started_by(PointerButton::Primary)
+            && ctx.input(|input| input.modifiers.shift)
+        {
+            state.marquee = ctx.input(|input| input.pointer.press_origin());
+        }
+        if !response.dragged() && !response.drag_stopped() {
+            state.marquee = None;
+        }
+        if !response.dragged() {
+            state.reading.panning = false
+        }
+        if !state.reading.panning && response.dragged() {
+            state.reading.panning = ctx.input(|input| {
+                input
+                    .pointer
+                    .press_origin()
+                    .zip(input.pointer.interact_pos())
+                    .is_some_and(|(start, position)| {
+                        start.distance(position) >= state.opts.threshold
+                    })
+            });
+        }
+        if state.marquee.is_none()
+            && state.reading.panning
+            && (response.dragged_by(PointerButton::Middle)
+                || (state.opts.left_pan
+                    && response.dragged_by(PointerButton::Primary)
+                    && state.drag_origin.is_none()))
+            && state.editor.incoming.is_none()
+        {
+            if state.board {
+                state.preview_focus = None;
+                state.canvas_cache.pan(response.drag_delta())
+            }
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+            state.pan += response.drag_delta()
+        }
+        let mut page_scroll = 0.;
+        let mut horizontal = 0.;
+        let mut wheel = 0.;
+        if let Some(mouse) = response.hover_pos() {
+            let old = state.zoom;
+            let factor = ui.input(|input| {
+                if input.modifiers.ctrl {
+                    input.zoom_delta()
+                } else if !state.board && state.opts.webtoon {
+                    page_scroll = input.smooth_scroll_delta.y;
+                    horizontal = input.smooth_scroll_delta.x;
+                    1.
+                } else if !state.board && input.modifiers.shift {
+                    horizontal = input.smooth_scroll_delta.x + input.smooth_scroll_delta.y;
+                    1.
+                } else if !state.board && state.opts.scroll_across {
+                    wheel = input.raw_scroll_delta.y;
+                    horizontal = input.smooth_scroll_delta.x;
+                    page_scroll = input.smooth_scroll_delta.y;
+                    1.
+                } else {
+                    (input.smooth_scroll_delta.y * 0.004).exp()
+                }
+            });
+            state.zoom = (old * factor).clamp(if state.board { 0.25 } else { 0.03 }, 64.);
+            if state.board && factor != 1. {
+                state.preview_focus = Some(mouse);
+            }
+            let cursor_offset = mouse
+                - if !state.board && state.opts.webtoon {
+                    view.center_top()
+                } else {
+                    view.center()
+                };
+            state.pan = cursor_offset - (cursor_offset - state.pan) * (state.zoom / old);
+        }
+        let strip = !state.board && state.opts.webtoon;
+        let pages = if strip {
+            let visible = state.webtoon_pages(view, cache, vec2(horizontal, page_scroll));
+            if state.index != frame_index {
+                ctx.request_repaint();
+            }
+            visible
+        } else {
+            vec![]
+        };
+        let rotation = if state.board { 0 } else { state.rotation };
+        let spread = !strip && !state.board && state.opts.spread && state.index + 1 < file_count;
+        let mut cells = [view; 2];
+        if !state.board && !strip {
+            let mut sizes = [Vec2::ZERO; 2];
+            for page_index in 0..=spread as usize {
+                let path = &state.files[state.index + page_index];
+                if let Some(Ok((_, size, _))) =
+                    cache.get(path, false).or_else(|| cache.get(path, true))
+                {
+                    sizes[page_index] = rotated(size, rotation)
+                }
+            }
+            if spread {
+                for page_index in 0..2 {
+                    if sizes[page_index] == Vec2::ZERO {
+                        sizes[page_index] = if sizes[1 - page_index] == Vec2::ZERO {
+                            vec2(400., 600.)
+                        } else {
+                            sizes[1 - page_index]
+                        };
+                    }
+                }
+            }
+            if spread && state.fit != 3 {
+                let height = sizes[0].y.max(sizes[1].y);
+                for size in &mut sizes {
+                    *size *= height / size.y;
+                }
+            }
+            let total = vec2(sizes[0].x + sizes[1].x, sizes[0].y.max(sizes[1].y));
+            if total.x > 0. {
+                let half_page =
+                    state.fit == 1 && state.opts.half_width && !spread && total.x > total.y;
+                let page_shift = if half_page {
+                    view.width() * 0.5 * state.zoom * if state.opts.rtl { -1. } else { 1. }
+                } else {
+                    0.
+                };
+                let scale = reading::fit_scale(
+                    state.fit,
+                    total,
+                    view.size(),
+                    ctx.pixels_per_point(),
+                    state.opts.width,
+                    half_page,
+                ) * state.zoom;
+                let limits = ((total * scale - view.size()) * 0.5).max(Vec2::ZERO);
+                state.adjust_page(limits, page_shift, page_scroll, horizontal, wheel);
+                for page_index in 0..=spread as usize {
+                    let offset = if page_index == 0 {
+                        -sizes[1].x
+                    } else {
+                        sizes[0].x
+                    } * scale
+                        * 0.5
+                        * if state.opts.rtl { -1. } else { 1. };
+                    if sizes[page_index].x > 0. {
+                        cells[page_index] = Rect::from_center_size(
+                            view.center() + state.pan + vec2(offset + page_shift, 0.),
+                            sizes[page_index] * scale,
+                        )
+                    }
+                }
+            }
+        }
+        if focused {
+            state.show_minimap(ctx, view, cache);
+        }
+        let center = view.center() + state.pan;
+        let grid_count = state.grid_count();
+        let cols = state.column_count(grid_count);
+        let step = 260. * state.zoom;
+        let origin = center - vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step * 0.5;
+        let selection_rect = state
+            .marquee
+            .zip(ctx.input(|input| input.pointer.interact_pos()))
+            .map(|(start, end)| Rect::from_two_pos(start, end).intersect(view));
+        let mut marked = Vec::new();
+        let mut chosen = None;
+        let mut over = None;
+
+        let range = if state.board {
+            presentation::visible_cells(
+                view,
+                origin,
+                step,
+                cols,
+                file_count,
+                if state.opts.nearest_first {
+                    Some(state.preview_focus.unwrap_or(view.center()))
+                } else {
+                    None
+                },
+            )
+        } else if strip {
+            pages.iter().map(|(index, _)| *index).collect()
+        } else {
+            (state.index..state.index + 1 + spread as usize).collect()
+        };
+        for (offset, index) in range.into_iter().enumerate() {
+            let path = &state.files[index];
+            let cell = if state.board {
+                Rect::from_center_size(
+                    origin + vec2((index % cols) as f32 + 0.5, (index / cols) as f32 + 0.5) * step,
+                    Vec2::splat(step * 0.955),
+                )
+            } else {
+                if strip {
+                    pages[offset].1
+                } else {
+                    cells[index - state.index]
+                }
+            };
+            if state.board {
+                if !view.intersects(cell) {
+                    continue;
+                }
+                paint.rect_filled(cell, 4., Color32::from_gray(34));
+                let inside = selection_rect.is_some_and(|rect| rect.intersects(cell));
+                if inside {
+                    marked.push(index);
+                }
+                if response
+                    .interact_pointer_pos()
+                    .is_some_and(|position| cell.contains(position))
+                    && (response.clicked() || response.double_clicked())
+                {
+                    chosen = Some(index)
+                }
+            }
+            if response
+                .interact_pointer_pos()
+                .is_some_and(|pos| cell.contains(pos))
+            {
+                over = Some(index)
+            }
+
+            let image = if state.board {
+                cache.canvas_image(path, state.zoom, state.opts.full_zoom_percent)
+            } else {
+                cache.get(path, false).or_else(|| cache.get(path, true))
+            };
+            match image {
+                Some(Ok((tex, size, transparent))) => {
+                    let size = rotated(size, rotation);
+                    let scale = (cell.width() / size.x).min(cell.height() / size.y);
+                    state.sources.push((
+                        Rect::from_center_size(cell.center(), size * scale).intersect(view),
+                        index,
+                        DragSource::Image,
+                    ));
+                    if state.opts.checkerboard && transparent {
+                        presentation::checker(
+                            paint,
+                            Rect::from_center_size(cell.center(), size * scale),
+                            if state.board { 6. } else { 10. },
+                        );
+                    }
+                    let id = if index == frame_index {
+                        frame_id.unwrap_or(tex.id())
+                    } else {
+                        tex.id()
+                    };
+                    let mut mesh = Mesh::with_texture(id);
+                    mesh.add_rect_with_uv(
+                        Rect::from_center_size(cell.center(), rotated(size, rotation) * scale),
+                        Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
+                    mesh.rotate(
+                        emath::Rot2::from_angle(rotation as f32 * std::f32::consts::FRAC_PI_2),
+                        cell.center(),
+                    );
+                    paint.add(Shape::mesh(mesh));
+                }
+                result => {
+                    let msg = match result {
+                        Some(Err(error)) => {
+                            if state.board || spread {
+                                "Cannot open image".into()
+                            } else {
+                                error
+                            }
+                        }
+                        None => "…".into(),
+                        _ => unreachable!(),
+                    };
+                    paint.with_clip_rect(cell.intersect(view)).text(
+                        cell.center(),
+                        Align2::CENTER_CENTER,
+                        msg,
+                        FontId::proportional(14.),
+                        Color32::GRAY,
+                    );
+                }
+            }
+            if state.board {
+                let selected = if let Some(rect) = selection_rect {
+                    rect.intersects(cell)
+                } else if state.manager.selection.active {
+                    state.manager.selection.paths.contains(path)
+                } else {
+                    index == state.index
+                };
+                if selected {
+                    paint.rect_stroke(
+                        cell,
+                        4.,
+                        Stroke::new(2_f32, Color32::LIGHT_BLUE),
+                        StrokeKind::Inside,
+                    );
+                    if state.manager.selection.active || selection_rect.is_some() {
+                        paint.circle_filled(
+                            cell.left_top() + vec2(10., 10.),
+                            5.,
+                            Color32::LIGHT_BLUE,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(rect) = selection_rect {
+            paint.rect_filled(rect, 1., Color32::from_rgba_unmultiplied(100, 170, 255, 42));
+            paint.rect_stroke(
+                rect,
+                1.,
+                Stroke::new(1_f32, Color32::LIGHT_BLUE),
+                StrokeKind::Inside,
+            );
+        }
+        if response.drag_stopped() && state.marquee.take().is_some() {
+            state.clear_selection();
+            marked.sort_unstable();
+            if let Some(&first) = marked.first() {
+                state.index = first;
+                state.reveal = true;
+                state.manager.selection.active = true;
+                state.manager.selection.anchor = Some(state.files[first].clone());
+                state.manager.selection.paths = marked
+                    .into_iter()
+                    .map(|index| state.files[index].clone())
+                    .collect();
+            }
+            ctx.request_repaint();
+        }
+        if state.board
+            && cache.missing_count() == 0
+            && view.intersects(Rect::from_min_size(
+                origin,
+                vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step,
+            ))
+        {
+            let nearby = presentation::visible_cells(
+                view.expand(step),
+                origin,
+                step,
+                cols,
+                file_count,
+                None,
+            );
+            cache.prefetch_neighbors(
+                &state.files,
+                nearby.into_iter().filter(|index| {
+                    let corner = origin + vec2((index % cols) as f32, (index / cols) as f32) * step;
+                    !view
+                        .intersect(Rect::from_min_size(corner, Vec2::splat(step)))
+                        .is_positive()
+                }),
+            );
+        }
+        for (idx, button) in [
+            PointerButton::Primary,
+            PointerButton::Middle,
+            PointerButton::Secondary,
+            PointerButton::Extra1,
+            PointerButton::Extra2,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if response.clicked_by(button)
+                && !response.double_clicked()
+                && (!state.board || idx != 0 || state.opts.mouse[idx] != "None")
+            {
+                let action = state.opts.mouse[idx].clone();
+                if matches!(
+                    action.as_str(),
+                    "Context menu"
+                        | "Rename..."
+                        | "Delete"
+                        | "Delete image"
+                        | "Move..."
+                        | "Move to last folder"
+                        | "Copy image"
+                        | "Copy file path"
+                        | "Set as wallpaper..."
+                        | "Metadata"
+                        | "Add image to layout"
+                        | "Split image..."
+                        | "Find similar"
+                        | "Add placeholder"
+                ) {
+                    let Some(index) = over else { continue };
+                    if action == "Context menu" {
+                        state.reading.context = response
+                            .interact_pointer_pos()
+                            .map(|position| (position, state.files[index].clone()));
+                        continue;
+                    }
+                    if strip && index != state.index {
+                        state.pan.y = 0.;
+                    }
+                    state.clear_selection();
+                    state.index = index;
+                    state.reveal = true;
+                }
+                if action != "None" {
+                    mouse_command = Some(action)
+                }
+            }
+        }
+        if let Some(index) = chosen {
+            ctx.request_repaint();
+            state.canvas_select(index, ui.input(|input| input.modifiers));
+            if response.double_clicked()
+                && !ui.input(|input| {
+                    input.modifiers.shift || input.modifiers.ctrl || input.modifiers.command
+                })
+            {
+                state.toggle_view()
+            }
+        } else if state.board && response.clicked() {
+            state.clear_selection();
+        } else if !state.board {
+            let close = ui
+                .put(
+                    Rect::from_min_size(view.right_top() + vec2(-49., 19.), vec2(34., 34.)),
+                    Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
+                        .fill(Color32::from_gray(48)),
+                )
+                .on_hover_text(local("Return to canvas"));
+            if close.clicked() || response.double_clicked() {
+                ctx.request_repaint()
+            }
+            if close.clicked() {
+                state.toggle_view()
+            } else if response.double_clicked() {
+                state.double_click(
+                    response.interact_pointer_pos().unwrap_or(view.center())
+                        - if strip {
+                            view.center_top()
+                        } else {
+                            view.center()
+                        },
+                )
+            }
+            for index in [
+                (state.index + 1) % file_count,
+                (state.index + file_count - 1) % file_count,
+            ] {
+                cache.get(&state.files[index], false);
+            }
+        }
+    });
+    if let Some(cmd) = mouse_command {
+        if !matches!(cmd.as_str(), "None" | "Context menu") {
+            state.command(&cmd, ctx)
+        }
+    }
+    adjusting_columns
+}
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        options::set_language(self.state.opts.language);
+        self.tabs.bar(ctx, &mut self.state);
         let state = &mut self.state;
         let cache = &mut self.cache;
         options::set_language(state.opts.language);
         state.appearance(ctx);
         cache.configure(state.opts.preview_side, state.opts.preview_mib);
         cache.begin();
-        state.archive_progress(ctx);
+        state.archive_progress(ctx, true);
         if state.loading.is_none() {
             state.poll_scan(ctx);
         }
@@ -471,7 +1042,7 @@ impl eframe::App for Viewer {
                         }) {
                             None
                         } else {
-                            state.file_drag_at(pos, modifiers.ctrl)
+                            state.file_drag_at(pos, modifiers.ctrl && !modifiers.shift)
                         };
                     }
                     Event::PointerMoved(pos)
@@ -537,22 +1108,50 @@ impl eframe::App for Viewer {
                 state.message.clear()
             }
         }
-        if let Some(Ok(msg)) = state.saving.as_ref().map(|receiver| receiver.try_recv()) {
-            if msg.starts_with("Saved to ") {
-                state.notice_until = Some(ctx.input(|input| input.time) + 3.);
-                ctx.request_repaint_after(std::time::Duration::from_secs(3));
+        if let Some(result) = state.saving.as_ref().map(|receiver| receiver.try_recv()) {
+            match result {
+                Err(mpsc::TryRecvError::Empty) => {}
+                result => {
+                    state.saving = None;
+                    let message = match result {
+                        Ok(Ok(files)) => {
+                            if files
+                                .first()
+                                .is_some_and(|path| path.parent() == state.folder.as_deref())
+                            {
+                                state.restart_scan(false);
+                            }
+                            state.notice_until = Some(ctx.input(|input| input.time) + 3.);
+                            ctx.request_repaint_after(std::time::Duration::from_secs(3));
+                            format!(
+                                "Saved to {}",
+                                files
+                                    .iter()
+                                    .map(|path| path.display().to_string())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        }
+                        Ok(Err(error)) => format!("Could not save. {error}"),
+                        Err(_) => local("Export interrupted"),
+                    };
+                    state.editor.feedback = message.clone();
+                    state.message = message;
+                }
             }
-            state.message = msg;
-            state.saving = None
         }
-        state.open(ctx.input(|input| {
+        let dropped: Vec<_> = ctx.input(|input| {
             input
                 .raw
                 .dropped_files
                 .iter()
                 .filter_map(|file| file.path.clone())
                 .collect()
-        }));
+        });
+        if state.files.is_empty() && !dropped.is_empty() {
+            state.board = dropped[0].is_dir();
+        }
+        state.open(dropped);
         let shortcuts = state.loading.is_none()
             && !state.manager.modal()
             && state.pending.is_none()
@@ -716,16 +1315,6 @@ impl eframe::App for Viewer {
                 .default_width(390.)
                 .show(ctx, |panel| state.montage(panel, cache));
         }
-        let file_count = state.files.len();
-        let animated = if !state.board && !state.waiting {
-            state.files.get(state.index)
-        } else {
-            None
-        };
-        let frame_index = state.index;
-        let frame_id = state.player.tick(ctx, animated, state.opts.autoplay);
-        let mut mouse_command = None;
-        let mut adjusting_columns = false;
         let bg = if state.opts.custom {
             Color32::from_rgb(
                 state.opts.background[0],
@@ -739,435 +1328,10 @@ impl eframe::App for Viewer {
                 Color32::from_gray(237)
             }
         };
-        let progress_rect = ctx.available_rect();
-        CentralPanel::default()
+        let (adjusting_columns, progress_rect) = CentralPanel::default()
             .frame(Frame::NONE.fill(bg))
-            .show(ctx, |ui| {
-                let view = ui.max_rect();
-                let response = ui.allocate_rect(view, Sense::click_and_drag());
-                state.reading.viewport = view.size();
-                if let Some(action) = canvas_tools::toolbar(ctx, view, state) {
-                    mouse_command = Some(action)
-                }
-                state.idle_pointer(ctx, response.hovered());
-                let paint = ui.painter();
-                if file_count == 0 && state.folder_load.scanning() {
-                    return;
-                }
-                if file_count == 0 || state.waiting {
-                    paint.text(
-                        view.center(),
-                        Align2::CENTER_CENTER,
-                        if state.waiting {
-                            local("Select an image in Files")
-                        } else {
-                            local("Drop images, a folder or a ZIP archive here")
-                        },
-                        FontId::proportional(22.),
-                        Color32::LIGHT_GRAY,
-                    );
-                    return;
-                }
-                adjusting_columns = canvas_tools::column_slider(ctx, view, state);
-                if !response.dragged() {
-                    state.reading.panning = false
-                }
-                if !state.reading.panning && response.dragged() {
-                    state.reading.panning = ctx.input(|input| {
-                        input
-                            .pointer
-                            .press_origin()
-                            .zip(input.pointer.interact_pos())
-                            .is_some_and(|(start, position)| {
-                                start.distance(position) >= state.opts.threshold
-                            })
-                    });
-                }
-                if state.reading.panning
-                    && (response.dragged_by(PointerButton::Middle)
-                        || (state.opts.left_pan
-                            && response.dragged_by(PointerButton::Primary)
-                            && state.drag_origin.is_none()))
-                    && state.editor.incoming.is_none()
-                {
-                    if state.board {
-                        state.preview_focus = None;
-                        state.canvas_cache.pan(response.drag_delta())
-                    }
-                    ctx.set_cursor_icon(CursorIcon::Grabbing);
-                    state.pan += response.drag_delta()
-                }
-                let mut page_scroll = 0.;
-                let mut horizontal = 0.;
-                let mut wheel = 0.;
-                if let Some(mouse) = response.hover_pos() {
-                    let old = state.zoom;
-                    let factor = ui.input(|input| {
-                        if input.modifiers.ctrl {
-                            input.zoom_delta()
-                        } else if !state.board && state.opts.webtoon {
-                            page_scroll = input.smooth_scroll_delta.y;
-                            horizontal = input.smooth_scroll_delta.x;
-                            1.
-                        } else if !state.board && input.modifiers.shift {
-                            horizontal = input.smooth_scroll_delta.x + input.smooth_scroll_delta.y;
-                            1.
-                        } else if !state.board && state.opts.scroll_across {
-                            wheel = input.raw_scroll_delta.y;
-                            horizontal = input.smooth_scroll_delta.x;
-                            page_scroll = input.smooth_scroll_delta.y;
-                            1.
-                        } else {
-                            (input.smooth_scroll_delta.y * 0.004).exp()
-                        }
-                    });
-                    state.zoom = (old * factor).clamp(if state.board { 0.25 } else { 0.03 }, 64.);
-                    if state.board && factor != 1. {
-                        state.preview_focus = Some(mouse);
-                    }
-                    let cursor_offset = mouse
-                        - if !state.board && state.opts.webtoon {
-                            view.center_top()
-                        } else {
-                            view.center()
-                        };
-                    state.pan = cursor_offset - (cursor_offset - state.pan) * (state.zoom / old);
-                }
-                let strip = !state.board && state.opts.webtoon;
-                let pages = if strip {
-                    let visible = state.webtoon_pages(view, cache, vec2(horizontal, page_scroll));
-                    if state.index != frame_index {
-                        ctx.request_repaint();
-                    }
-                    visible
-                } else {
-                    vec![]
-                };
-                let rotation = if state.board { 0 } else { state.rotation };
-                let spread =
-                    !strip && !state.board && state.opts.spread && state.index + 1 < file_count;
-                let mut cells = [view; 2];
-                if !state.board && !strip {
-                    let mut sizes = [Vec2::ZERO; 2];
-                    for page_index in 0..=spread as usize {
-                        let path = &state.files[state.index + page_index];
-                        if let Some(Ok((_, size, _))) =
-                            cache.get(path, false).or_else(|| cache.get(path, true))
-                        {
-                            sizes[page_index] = rotated(size, rotation)
-                        }
-                    }
-                    if spread {
-                        for page_index in 0..2 {
-                            if sizes[page_index] == Vec2::ZERO {
-                                sizes[page_index] = if sizes[1 - page_index] == Vec2::ZERO {
-                                    vec2(400., 600.)
-                                } else {
-                                    sizes[1 - page_index]
-                                };
-                            }
-                        }
-                    }
-                    if spread && state.fit != 3 {
-                        let height = sizes[0].y.max(sizes[1].y);
-                        for size in &mut sizes {
-                            *size *= height / size.y;
-                        }
-                    }
-                    let total = vec2(sizes[0].x + sizes[1].x, sizes[0].y.max(sizes[1].y));
-                    if total.x > 0. {
-                        let half_page =
-                            state.fit == 1 && state.opts.half_width && !spread && total.x > total.y;
-                        let page_shift = if half_page {
-                            view.width() * 0.5 * state.zoom * if state.opts.rtl { -1. } else { 1. }
-                        } else {
-                            0.
-                        };
-                        let scale = reading::fit_scale(
-                            state.fit,
-                            total,
-                            view.size(),
-                            ctx.pixels_per_point(),
-                            state.opts.width,
-                            half_page,
-                        ) * state.zoom;
-                        let limits = ((total * scale - view.size()) * 0.5).max(Vec2::ZERO);
-                        state.adjust_page(limits, page_shift, page_scroll, horizontal, wheel);
-                        for page_index in 0..=spread as usize {
-                            let offset = if page_index == 0 {
-                                -sizes[1].x
-                            } else {
-                                sizes[0].x
-                            } * scale
-                                * 0.5
-                                * if state.opts.rtl { -1. } else { 1. };
-                            if sizes[page_index].x > 0. {
-                                cells[page_index] = Rect::from_center_size(
-                                    view.center() + state.pan + vec2(offset + page_shift, 0.),
-                                    sizes[page_index] * scale,
-                                )
-                            }
-                        }
-                    }
-                }
-                state.show_minimap(ctx, view, cache);
-                let center = view.center() + state.pan;
-                let grid_count = state.grid_count();
-                let cols = state.column_count(grid_count);
-                let step = 260. * state.zoom;
-                let origin =
-                    center - vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step * 0.5;
-                let mut chosen = None;
-                let mut over = None;
-
-                let range = if state.board {
-                    presentation::visible_cells(
-                        view,
-                        origin,
-                        step,
-                        cols,
-                        file_count,
-                        if state.opts.nearest_first {
-                            Some(state.preview_focus.unwrap_or(view.center()))
-                        } else {
-                            None
-                        },
-                    )
-                } else if strip {
-                    pages.iter().map(|(index, _)| *index).collect()
-                } else {
-                    (state.index..state.index + 1 + spread as usize).collect()
-                };
-                for (offset, index) in range.into_iter().enumerate() {
-                    let path = &state.files[index];
-                    let cell = if state.board {
-                        Rect::from_center_size(
-                            origin
-                                + vec2((index % cols) as f32 + 0.5, (index / cols) as f32 + 0.5)
-                                    * step,
-                            Vec2::splat(step * 0.955),
-                        )
-                    } else {
-                        if strip {
-                            pages[offset].1
-                        } else {
-                            cells[index - state.index]
-                        }
-                    };
-                    if state.board {
-                        if !view.intersects(cell) {
-                            continue;
-                        }
-                        paint.rect_filled(cell, 4., Color32::from_gray(34));
-                        if index == state.index {
-                            paint.rect_stroke(
-                                cell,
-                                4.,
-                                Stroke::new(2_f32, Color32::LIGHT_BLUE),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        if response
-                            .interact_pointer_pos()
-                            .is_some_and(|position| cell.contains(position))
-                            && (response.clicked() || response.double_clicked())
-                        {
-                            chosen = Some(index)
-                        }
-                    }
-                    if response
-                        .interact_pointer_pos()
-                        .is_some_and(|pos| cell.contains(pos))
-                    {
-                        over = Some(index)
-                    }
-
-                    let image = if state.board {
-                        cache.canvas_image(path, state.zoom, state.opts.full_zoom_percent)
-                    } else {
-                        cache.get(path, false).or_else(|| cache.get(path, true))
-                    };
-                    match image {
-                        Some(Ok((tex, size, transparent))) => {
-                            let size = rotated(size, rotation);
-                            let scale = (cell.width() / size.x).min(cell.height() / size.y);
-                            state.sources.push((
-                                Rect::from_center_size(cell.center(), size * scale).intersect(view),
-                                index,
-                                DragSource::Image,
-                            ));
-                            if state.opts.checkerboard && transparent {
-                                presentation::checker(
-                                    paint,
-                                    Rect::from_center_size(cell.center(), size * scale),
-                                    if state.board { 6. } else { 10. },
-                                );
-                            }
-                            let id = if index == frame_index {
-                                frame_id.unwrap_or(tex.id())
-                            } else {
-                                tex.id()
-                            };
-                            let mut mesh = Mesh::with_texture(id);
-                            mesh.add_rect_with_uv(
-                                Rect::from_center_size(
-                                    cell.center(),
-                                    rotated(size, rotation) * scale,
-                                ),
-                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
-                                Color32::WHITE,
-                            );
-                            mesh.rotate(
-                                emath::Rot2::from_angle(
-                                    rotation as f32 * std::f32::consts::FRAC_PI_2,
-                                ),
-                                cell.center(),
-                            );
-                            paint.add(Shape::mesh(mesh));
-                        }
-                        result => {
-                            let msg = match result {
-                                Some(Err(error)) => {
-                                    if state.board || spread {
-                                        "Cannot open image".into()
-                                    } else {
-                                        error
-                                    }
-                                }
-                                None => "…".into(),
-                                _ => unreachable!(),
-                            };
-                            paint.with_clip_rect(cell.intersect(view)).text(
-                                cell.center(),
-                                Align2::CENTER_CENTER,
-                                msg,
-                                FontId::proportional(14.),
-                                Color32::GRAY,
-                            );
-                        }
-                    }
-                }
-                if state.board
-                    && cache.missing_count() == 0
-                    && view.intersects(Rect::from_min_size(
-                        origin,
-                        vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step,
-                    ))
-                {
-                    let nearby = presentation::visible_cells(
-                        view.expand(step),
-                        origin,
-                        step,
-                        cols,
-                        file_count,
-                        None,
-                    );
-                    cache.prefetch_neighbors(
-                        &state.files,
-                        nearby.into_iter().filter(|index| {
-                            let corner =
-                                origin + vec2((index % cols) as f32, (index / cols) as f32) * step;
-                            !view
-                                .intersect(Rect::from_min_size(corner, Vec2::splat(step)))
-                                .is_positive()
-                        }),
-                    );
-                }
-                for (idx, button) in [
-                    PointerButton::Primary,
-                    PointerButton::Middle,
-                    PointerButton::Secondary,
-                    PointerButton::Extra1,
-                    PointerButton::Extra2,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    if response.clicked_by(button)
-                        && !response.double_clicked()
-                        && (!state.board || idx != 0 || state.opts.mouse[idx] != "None")
-                    {
-                        let action = state.opts.mouse[idx].clone();
-                        if matches!(
-                            action.as_str(),
-                            "Context menu"
-                                | "Rename..."
-                                | "Delete"
-                                | "Delete image"
-                                | "Move..."
-                                | "Move to last folder"
-                                | "Copy image"
-                                | "Copy file path"
-                                | "Set as wallpaper..."
-                                | "Metadata"
-                                | "Add image to layout"
-                                | "Split image..."
-                                | "Find similar"
-                                | "Add placeholder"
-                        ) {
-                            let Some(index) = over else { continue };
-                            if action == "Context menu" {
-                                state.reading.context = response
-                                    .interact_pointer_pos()
-                                    .map(|position| (position, state.files[index].clone()));
-                                continue;
-                            }
-                            if strip && index != state.index {
-                                state.pan.y = 0.;
-                            }
-                            state.clear_selection();
-                            state.index = index;
-                            state.reveal = true;
-                        }
-                        if action != "None" {
-                            mouse_command = Some(action)
-                        }
-                    }
-                }
-                if let Some(index) = chosen {
-                    ctx.request_repaint();
-                    state.clear_selection();
-                    state.index = index;
-                    state.reveal = true;
-                    if response.double_clicked() {
-                        state.toggle_view()
-                    }
-                } else if !state.board {
-                    let close = ui
-                        .put(
-                            Rect::from_min_size(view.right_top() + vec2(-49., 19.), vec2(34., 34.)),
-                            Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
-                                .fill(Color32::from_gray(48)),
-                        )
-                        .on_hover_text(local("Return to canvas"));
-                    if close.clicked() || response.double_clicked() {
-                        ctx.request_repaint()
-                    }
-                    if close.clicked() {
-                        state.toggle_view()
-                    } else if response.double_clicked() {
-                        state.double_click(
-                            response.interact_pointer_pos().unwrap_or(view.center())
-                                - if strip {
-                                    view.center_top()
-                                } else {
-                                    view.center()
-                                },
-                        )
-                    }
-                    for index in [
-                        (state.index + 1) % file_count,
-                        (state.index + file_count - 1) % file_count,
-                    ] {
-                        cache.get(&state.files[index], false);
-                    }
-                }
-            });
-        if let Some(cmd) = mouse_command {
-            if !matches!(cmd.as_str(), "None" | "Context menu") {
-                state.command(&cmd, ctx)
-            }
-        }
+            .show(ctx, |ui| self.tabs.panes(ui, ctx, state, cache))
+            .inner;
         state.image_context(ctx);
         state.performance.show(ctx, cache);
         state.results(ctx, cache);
@@ -1285,6 +1449,22 @@ mod navigation {
             pan: vec2(37., -98.),
             ..Default::default()
         }
+    }
+    #[test]
+    fn canvas_range_toggle_preserves_position() {
+        let mut state = canvas();
+        let pan = state.pan;
+        state.canvas_select(1, Modifiers::NONE);
+        state.canvas_select(3, Modifiers::SHIFT);
+        assert_eq!(state.selected_paths(), state.files[1..]);
+        state.canvas_select(2, Modifiers::CTRL);
+        assert_eq!(
+            state.selected_paths(),
+            vec![state.files[1].clone(), state.files[3].clone()]
+        );
+        assert_eq!(state.pan, pan);
+        state.canvas_select(0, Modifiers::NONE);
+        assert_eq!(state.selected_paths(), state.files[..1]);
     }
     #[test]
     fn return_restores_camera() {

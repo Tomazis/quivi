@@ -166,10 +166,17 @@ impl State {
             }
             "Select all" => {
                 self.finish_batches();
-                self.manager.selection.paths =
-                    self.dirs.iter().chain(&self.files).cloned().collect();
+                self.manager.selection.paths = if self.board && !self.list_focus {
+                    self.files.iter().cloned().collect()
+                } else {
+                    self.dirs.iter().chain(&self.files).cloned().collect()
+                };
                 self.manager.selection.active = true;
-                self.manager.selection.anchor = self.dirs.first().or(self.files.first()).cloned();
+                self.manager.selection.anchor = if self.board && !self.list_focus {
+                    self.files.first().cloned()
+                } else {
+                    self.dirs.first().or(self.files.first()).cloned()
+                };
             }
             "Delete" => self.request_removal(self.selected_paths()),
             "Delete image" => self.request_removal(current.into_iter().collect()),
@@ -315,6 +322,17 @@ impl State {
             "Find similar" | "Find duplicates" => {
                 if current.is_some() {
                     self.find(ctx, cmd == "Find similar")
+                }
+            }
+            "Add image to layout" if self.manager.selection.paths.len() > 1 => {
+                let paths: Vec<_> = self
+                    .files
+                    .iter()
+                    .filter(|path| self.manager.selection.paths.contains(*path))
+                    .cloned()
+                    .collect();
+                for path in paths {
+                    self.add(path);
                 }
             }
             "Add image to layout" | "Split image..." => {

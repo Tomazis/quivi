@@ -79,3 +79,11 @@ The file list and canvas share navigation thumbnails. After a larger texture is 
 **Settings → Viewing → Full resolution from** sets the canvas zoom threshold (150% by default). At or above it, visible cells request full textures. Below it, the canvas uses previews and can reuse list thumbnails directly at 50% or less. When visible cells are ready, Quivi preloads nearby previews within the cache budget.
 
 **View → Minimap** toggles the overview above the column slider. Click to center the canvas or drag the blue frame to pan. Gray cells indicate missing previews. The overview uses cached pixels only.
+
+## Tabs, comparison and export
+
+Use **+** or **Ctrl+T** to open a tab. The menu next to **+** opens multiple files or folders in separate tabs. Middle-click a file or folder in Files, or choose **Open in new tab**. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle tabs. Close a tab with **Ctrl+F4**, its × button or a middle click. **Side by side** shows two tabs. Right-click a different tab to choose it as the second pane. Click a pane to give it keyboard and sidebar focus.
+
+On the canvas, Ctrl-click toggles an image, Shift-click selects a range and Shift-drag draws a selection box. Ctrl+A selects images only when the canvas has focus. Right-click two selected images and choose **Compare** to open them side by side. The original canvas stays open.
+
+In **Combine & split**, enter a **Base name** or leave it empty to use each source name. **Save pieces…** starts in the source folder and adds numbered suffixes like `scan-001.png`. Name collisions produce numbered copies such as `scan-001 (2).png`.

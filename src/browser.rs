@@ -17,6 +17,7 @@ impl State {
         }
     }
     fn select_entry(&mut self, path: PathBuf, modifiers: Modifiers, reveal: bool) {
+        self.list_focus = true;
         let mut selection = std::mem::take(&mut self.manager.selection);
         if !selection.active
             && !self.waiting
@@ -89,7 +90,11 @@ impl State {
         let inside_archive = self.archive.is_some();
         let saved_destination = self.opts.move_to.as_ref().is_some_and(|path| path.is_dir());
         let multiple = self.manager.selection.paths.len() > 1;
+        let mut new_tab = None;
         let mut row_menu = |response: &Response, path: &Path| {
+            if response.middle_clicked() {
+                new_tab = Some(path.to_owned());
+            }
             if response.clicked() || response.secondary_clicked() {
                 clicked = Some((
                     path.to_owned(),
@@ -98,6 +103,13 @@ impl State {
                 ))
             }
             response.context_menu(|ui| {
+                if ui
+                    .button(options::tr(language, "Open in new tab"))
+                    .clicked()
+                {
+                    new_tab = Some(path.to_owned());
+                    ui.close_menu();
+                }
                 let labels: &[&str] = if inside_archive {
                     &[
                         "Select all",
@@ -312,6 +324,11 @@ impl State {
                 output.content_size.y - output.inner_rect.height(),
             );
         }
+        if let Some(path) = new_tab {
+            self.new_tab = Some(self.persisted_path(&path));
+            ui.ctx().request_repaint();
+            return;
+        }
         if let Some((path, secondary, mut modifiers)) = clicked {
             if !(secondary && self.manager.selection.paths.contains(&path)) {
                 if secondary {
@@ -322,6 +339,7 @@ impl State {
             ui.ctx().request_repaint();
         }
         if let Some(label) = command {
+            self.list_focus = true;
             self.command(label, ui.ctx())
         }
     }

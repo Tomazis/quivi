@@ -37,6 +37,8 @@ impl Piece {
 }
 #[derive(Default)]
 pub struct LayoutEditor {
+    pub output_name: String,
+    pub feedback: String,
     pub items: Vec<Piece>,
     selected: usize,
     pub incoming: Option<Piece>,
@@ -80,25 +82,56 @@ fn snap(items: &[Piece], skip: Option<usize>, size: Vec2, point: Pos2) -> Pos2 {
     }
     pos
 }
-pub fn export(items: &[Piece], dest: &Path, parts: bool) -> Result<()> {
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+fn available_path(path: &Path) -> Result<PathBuf> {
+    if !path.try_exists()? {
+        return Ok(path.to_owned());
+    }
+    let base = stem(path);
+    for counter in 2..=100000 {
+        let candidate = path.with_file_name(format!("{base} ({counter}).png"));
+        if !candidate.try_exists()? {
+            return Ok(candidate);
+        }
+    }
+    Err("No available filename".into())
+}
+fn piece_name(piece: &Piece, base: &str, number: usize) -> String {
+    let base = base.trim();
+    let prefix = if base.is_empty() {
+        stem(&piece.path)
+    } else {
+        base.to_owned()
+    };
+    format!("{prefix}-{number:03}.png")
+}
+pub fn export(items: &[Piece], dest: &Path, parts: bool, base: &str) -> Result<Vec<PathBuf>> {
     if parts {
+        if base.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            || base.chars().any(char::is_control)
+        {
+            return Err(local("Invalid filename").into());
+        }
         let mut files = vec![];
         for (index, piece) in items.iter().enumerate() {
-            let path = dest.join(format!("page-{:03}.png", index + 1));
-            if path.exists() {
-                return Err(
-                    format!("{} already exists. Choose another folder.", path.display()).into(),
-                );
-            }
+            let path = available_path(&dest.join(piece_name(piece, base, index + 1)))?;
             let mut tmp = tempfile::NamedTempFile::new_in(dest)?;
             piece
                 .pixels()?
                 .write_to(&mut tmp, image::ImageFormat::Png)?;
             files.push((tmp, path));
         }
+        let mut saved = Vec::new();
         for (tmp, path) in files {
-            tmp.persist_noclobber(path)?;
+            tmp.persist_noclobber(&path)?;
+            saved.push(path);
         }
+        Ok(saved)
     } else {
         let area = bounds(items);
         if area.area() > 200_000_000. {
@@ -111,9 +144,10 @@ pub fn export(items: &[Piece], dest: &Path, parts: bool) -> Result<()> {
         }
         let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().unwrap())?;
         out.write_to(&mut tmp, image::ImageFormat::Png)?;
-        tmp.persist_noclobber(dest)?;
+        let output = available_path(dest)?;
+        tmp.persist_noclobber(&output)?;
+        Ok(vec![output])
     }
-    Ok(())
 }
 impl LayoutEditor {
     pub fn uses_directory(&self, path: &Path) -> bool {
@@ -167,7 +201,13 @@ impl LayoutEditor {
         self.items.insert(self.selected + 1, second_piece);
         self.cut = false
     }
-    pub fn show(&mut self, ui: &mut Ui, cache: &mut Cache, busy: bool) -> Option<(PathBuf, bool)> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        cache: &mut Cache,
+        busy: bool,
+        archive: Option<(&Path, &Path)>,
+    ) -> Option<(PathBuf, bool)> {
         let mut save = None;
 
         ui.label(local(
@@ -190,6 +230,8 @@ impl LayoutEditor {
             }
             if ui.button(local("Clear")).clicked() {
                 self.items.clear();
+                self.output_name.clear();
+                self.feedback.clear();
                 self.selected = 0;
                 self.cut = false
             }
@@ -212,6 +254,38 @@ impl LayoutEditor {
                 }
             });
         }
+        let source = self.items.get(self.selected).or_else(|| self.items.first());
+        let dialog = || {
+            let mut picker = FileDialog::new();
+            if let Some(piece) = source {
+                let origin = archive
+                    .filter(|(folder, _)| piece.path.starts_with(folder))
+                    .map_or(piece.path.as_path(), |(_, archive)| archive);
+                if let Some(parent) = origin.parent() {
+                    picker = picker.set_directory(parent);
+                }
+            }
+            picker
+        };
+        if let Some(first) = self.items.first() {
+            ui.horizontal(|ui| {
+                ui.label(local("Base name"));
+                ui.add(
+                    TextEdit::singleline(&mut self.output_name)
+                        .hint_text(stem(&first.path))
+                        .desired_width(ui.available_width()),
+                );
+            });
+            ui.weak(format!(
+                "{}  ·  {}",
+                local("Pieces"),
+                piece_name(first, &self.output_name, 1)
+            ));
+        }
+        if !self.feedback.is_empty() {
+            ui.add(Label::new(&self.feedback).truncate())
+                .on_hover_text(&self.feedback);
+        }
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
@@ -221,9 +295,14 @@ impl LayoutEditor {
                 .on_hover_text(local("Save as a new transparent PNG"))
                 .clicked()
             {
-                save = FileDialog::new()
+                let base = if self.output_name.trim().is_empty() {
+                    format!("{}-layout", stem(&self.items[0].path))
+                } else {
+                    self.output_name.trim().to_owned()
+                };
+                save = dialog()
                     .add_filter("PNG", &["png"])
-                    .set_file_name("layout.png")
+                    .set_file_name(format!("{base}.png"))
                     .save_file()
                     .map(|mut piece| {
                         piece.set_extension("png");
@@ -238,7 +317,7 @@ impl LayoutEditor {
                 .on_hover_text(local("Save each piece as a separate PNG in a folder"))
                 .clicked()
             {
-                save = FileDialog::new().pick_folder().map(|folder| (folder, true))
+                save = dialog().pick_folder().map(|folder| (folder, true))
             }
         });
         let (view, response) = ui.allocate_exact_size(
@@ -378,7 +457,7 @@ mod tests {
             ed.items.push(piece)
         }
         let dest = dir.path().join("cube.png");
-        export(&ed.items, &dest, false)?;
+        export(&ed.items, &dest, false, "")?;
         let cube = image::open(dest)?.into_rgba8();
         assert_eq!(cube.dimensions(), (44, 33));
         assert_eq!(cube[(0, 0)][3], 0);
@@ -390,16 +469,21 @@ mod tests {
         ed.start_cut();
         ed.rows = true;
         ed.split();
-        export(&ed.items, dir.path(), true)?;
-        assert!(export(&ed.items, dir.path(), true).is_err());
+        export(&ed.items, dir.path(), true, "")?;
+        let copies = export(&ed.items, dir.path(), true, "")?;
+        assert_eq!(copies[0], dir.path().join("source-001 (2).png"));
+        assert!(copies[0].is_file());
+        export(&ed.items, dir.path(), true, "chapter")?;
+        assert!(dir.path().join("chapter-003.png").is_file());
+        assert!(export(&ed.items, dir.path(), true, "../invalid").is_err());
         for (index, (width, height)) in [(6, 11), (5, 6), (5, 5)].into_iter().enumerate() {
             assert_eq!(
-                image::image_dimensions(dir.path().join(format!("page-{:03}.png", index + 1)))?,
+                image::image_dimensions(dir.path().join(format!("source-{:03}.png", index + 1)))?,
                 (width, height)
             )
         }
         let joined = dir.path().join("restored.png");
-        export(&ed.items, &joined, false)?;
+        export(&ed.items, &joined, false, "")?;
         assert_eq!(image::open(joined)?.into_rgba8(), source);
         Ok(())
     }

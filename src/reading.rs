@@ -139,6 +139,9 @@ impl State {
             self.reading.context = None;
             return;
         }
+        let group = self.board
+            && self.manager.selection.paths.len() > 1
+            && self.manager.selection.paths.contains(&target);
         let mut action = None;
         let popup = Area::new(Id::new("image-context"))
             .order(Order::Foreground)
@@ -148,8 +151,29 @@ impl State {
                 Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(162.);
                     ui.vertical_centered_justified(|ui| {
+                        if group {
+                            if self.manager.selection.paths.len() == 2
+                                && ui.button(self.tr("Compare")).clicked()
+                            {
+                                action = Some("Compare");
+                            }
+
+                            for (command, label) in [
+                                ("Add image to layout", "Add selection to layout"),
+                                ("Move...", "Move..."),
+                                ("Delete", "Delete"),
+                            ] {
+                                if self.archive.is_none() || command == "Add image to layout" {
+                                    if ui.button(self.tr(label)).clicked() {
+                                        action = Some(command);
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         for label in [
                             "Canvas",
+                            "Open in new tab",
                             "Metadata",
                             "Add image to layout",
                             "Split image...",
@@ -191,8 +215,28 @@ impl State {
             let Some(index) = self.files.iter().position(|path| path == &target) else {
                 return;
             };
-            if self.index != index {
-                self.select(index);
+            if command == "Compare" {
+                let mut selected = self
+                    .files
+                    .iter()
+                    .filter(|path| self.manager.selection.paths.contains(*path));
+                if let (Some(first), Some(second)) = (selected.next(), selected.next()) {
+                    self.compare = Some([self.persisted_path(first), self.persisted_path(second)]);
+                    ctx.request_repaint();
+                }
+                return;
+            }
+            if command == "Open in new tab" {
+                self.new_tab = Some(self.persisted_path(&target));
+                ctx.request_repaint();
+                return;
+            }
+            if !group && (self.index != index || self.manager.selection.active) {
+                if self.board {
+                    self.canvas_select(index, Modifiers::NONE)
+                } else {
+                    self.select(index);
+                }
             }
             if command == "Metadata" {
                 self.info = true
