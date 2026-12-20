@@ -332,10 +332,22 @@ impl State {
                                 if self.folder_load.scanning() {
                                     self.folder_load.added_dirs.push(created.clone());
                                 }
-                                let position = self.dirs.partition_point(|entry| {
-                                    natord::compare_ignore_case(&name(entry), &name(&created))
-                                        .is_lt()
-                                });
+                                let position = if self.dir_sort != library::Sort::Name {
+                                    self.restart_scan(false);
+                                    self.dirs.len()
+                                } else {
+                                    self.dirs.partition_point(|entry| {
+                                        let order = natord::compare_ignore_case(
+                                            &name(entry),
+                                            &name(&created),
+                                        );
+                                        if self.dir_descending {
+                                            order.is_gt()
+                                        } else {
+                                            order.is_lt()
+                                        }
+                                    })
+                                };
                                 self.dirs.insert(position, created.clone());
                             }
                             self.clear_selection();

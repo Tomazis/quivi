@@ -65,12 +65,15 @@ struct Index {
     ranks: HashMap<PathBuf, usize>,
 }
 struct Entry {
+    kind: String,
     path: PathBuf,
     filename: String,
     size: u64,
     modified: Option<SystemTime>,
 }
 struct Request {
+    dir_sort: library::Sort,
+    dir_descending: bool,
     directory: PathBuf,
     hidden: bool,
     sort: library::Sort,
@@ -86,6 +89,24 @@ impl Progress {
             Ok(())
         }
     }
+}
+fn sort_entries(entries: &mut [Entry], sort: library::Sort, descending: bool) {
+    entries.sort_unstable_by(|left, right| {
+        let primary = match sort {
+            library::Sort::Type => left.kind.cmp(&right.kind),
+            library::Sort::Name => std::cmp::Ordering::Equal,
+            library::Sort::Modified => left.modified.cmp(&right.modified),
+            library::Sort::Size => left.size.cmp(&right.size),
+        };
+        let order = primary
+            .then_with(|| natord::compare_ignore_case(&left.filename, &right.filename))
+            .then_with(|| left.path.cmp(&right.path));
+        if descending {
+            order.reverse()
+        } else {
+            order
+        }
+    });
 }
 impl Request {
     fn scan(self, progress: &Progress, sender: &mpsc::Sender<ScanResult>) -> ScanResult {
@@ -110,9 +131,20 @@ impl Request {
                 continue;
             }
             if metadata.is_dir() || (metadata.is_file() && archives::supported_archive(&path)) {
-                dirs.push(path);
+                dirs.push(Entry {
+                    kind: if metadata.is_dir() {
+                        String::new()
+                    } else {
+                        library::extension(&path)
+                    },
+                    path,
+                    filename,
+                    size: metadata.len(),
+                    modified: metadata.modified().ok(),
+                });
             } else if metadata.is_file() && supported(&path) {
                 images.push(Entry {
+                    kind: library::extension(&path),
                     path,
                     filename,
                     size: metadata.len(),
@@ -125,6 +157,7 @@ impl Request {
             progress.checkpoint()?;
             if let Ok(metadata) = path.metadata() {
                 images.push(Entry {
+                    kind: library::extension(&path),
                     filename: name(&path),
                     path,
                     size: metadata.len(),
@@ -135,26 +168,13 @@ impl Request {
         progress.found.store(images.len(), Ordering::Relaxed);
         progress.sorting.store(true, Ordering::Release);
         progress.checkpoint()?;
-        dirs.sort_by(|left, right| natord::compare_ignore_case(&name(left), &name(right)));
+        sort_entries(&mut dirs, self.dir_sort, self.dir_descending);
+        let dirs = dirs.into_iter().map(|entry| entry.path).collect();
         progress.checkpoint()?;
         if sender.send(Ok(Message::Directories(dirs))).is_err() {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
-        images.sort_unstable_by(|left, right| {
-            let primary = match self.sort {
-                library::Sort::Name => std::cmp::Ordering::Equal,
-                library::Sort::Modified => left.modified.cmp(&right.modified),
-                library::Sort::Size => left.size.cmp(&right.size),
-            };
-            let order = primary
-                .then_with(|| natord::compare_ignore_case(&left.filename, &right.filename))
-                .then_with(|| left.path.cmp(&right.path));
-            if self.descending {
-                order.reverse()
-            } else {
-                order
-            }
-        });
+        sort_entries(&mut images, self.sort, self.descending);
         progress.checkpoint()?;
         let mut files = Vec::with_capacity(images.len());
         let mut ranks = HashMap::with_capacity(images.len());
@@ -239,6 +259,8 @@ impl State {
             return;
         };
         let hidden = self.opts.hidden;
+        let sort = self.dir_sort;
+        let descending = self.dir_descending;
         let progress = Arc::new(Progress::default());
         let worker = progress.clone();
         let (sender, receiver) = mpsc::channel();
@@ -260,16 +282,29 @@ impl State {
                         kind.is_dir() || (kind.is_file() && archives::supported_archive(&path))
                     }) && browser::visible(&path, hidden)
                     {
-                        dirs.push(path)
+                        let Ok(metadata) = entry.metadata() else {
+                            continue;
+                        };
+                        dirs.push(Entry {
+                            kind: if metadata.is_dir() {
+                                String::new()
+                            } else {
+                                library::extension(&path)
+                            },
+                            filename: name(&path),
+                            size: metadata.len(),
+                            modified: metadata.modified().ok(),
+                            path,
+                        })
                     }
                 }
-                dirs.sort_by(|left, right| natord::compare_ignore_case(&name(left), &name(right)));
+                sort_entries(&mut dirs, sort, descending);
                 let index = dirs
                     .iter()
-                    .position(|path| *path == current)
+                    .position(|entry| entry.path == current)
                     .ok_or(std::io::ErrorKind::NotFound)?;
                 let position = (index as isize + delta).rem_euclid(dirs.len() as isize);
-                Ok(Message::Neighbor(dirs.swap_remove(position as usize)))
+                Ok(Message::Neighbor(dirs.swap_remove(position as usize).path))
             };
             let _ = sender.send(next());
         });
@@ -280,6 +315,8 @@ impl State {
         };
         let extras = self.folder_load.extras.clone();
         let request = Request {
+            dir_sort: self.dir_sort,
+            dir_descending: self.dir_descending,
             directory,
             hidden: self.opts.hidden,
             sort: self.sort,
@@ -298,7 +335,9 @@ impl State {
             refresh,
         });
         self.folder_load.progress = true;
-        self.search = search::Search::default();
+        if opening {
+            self.search = search::Search::default();
+        }
         std::thread::spawn(move || {
             let _ = sender.send(request.scan(&worker, &sender));
         });
@@ -364,7 +403,7 @@ impl State {
         self.loaded = None;
         self.file_size = None;
         self.status_size = None;
-        self.search = search::Search::default();
+        self.search.reconcile(&self.files);
         self.sources.clear();
         self.drag_origin = None;
         self.folder_load.changed = true;
@@ -464,6 +503,31 @@ mod tests {
             let message = job.receiver.recv_timeout(Duration::from_secs(8))??;
             state.accept_scan(job, message);
         }
+        Ok(())
+    }
+    #[test]
+    fn directory_sort_is_independent_from_image_sort() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir(root.path().join("z.folder"))?;
+        for entry in ["a.zip", "c.cbz", "b.png", "z.jpg"] {
+            std::fs::write(root.path().join(entry), [])?;
+        }
+        let mut state = State::default();
+        state.dir_sort = library::Sort::Type;
+        state.sort = library::Sort::Name;
+        state.open(vec![root.path().to_owned()]);
+        state.finish_scan()?;
+        assert_eq!(
+            state.dirs.iter().map(|path| name(path)).collect::<Vec<_>>(),
+            ["z.folder", "c.cbz", "a.zip"]
+        );
+        assert_eq!(name(&state.files[0]), "b.png");
+        state.dir_descending = true;
+        state.sort = library::Sort::Type;
+        state.restart_scan(false);
+        state.finish_scan()?;
+        assert_eq!(name(&state.dirs[0]), "a.zip");
+        assert_eq!(name(&state.files[0]), "z.jpg");
         Ok(())
     }
     #[test]

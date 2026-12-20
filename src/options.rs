@@ -57,6 +57,7 @@ pub struct Options {
     pub move_to: Option<PathBuf>,
     pub separate: bool,
     pub theme: usize,
+    pub controls_delay: u32,
     pub cursor_delay: u32,
     pub minimap: bool,
     pub toolbar: bool,
@@ -123,6 +124,7 @@ impl Default for Options {
             move_to: None,
             separate: false,
             theme: 2,
+            controls_delay: 3,
             cursor_delay: 0,
             minimap: true,
             toolbar: true,
@@ -202,6 +204,7 @@ pub fn load() -> Options {
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<Options>(&bytes).ok())
         {
+            options.controls_delay = options.controls_delay.min(120);
             options.fit = options.fit.min(FIT.len() - 1);
             options.cache = options.cache.clamp(1, 10000);
             options.columns = options.columns.min(256);
@@ -486,6 +489,17 @@ fn settings_tab(
                         ui.selectable_value(&mut options.theme, index, translate(title));
                     }
                 });
+            ui.horizontal(|ui| {
+                ui.label(translate("Hide controls after"));
+                ui.add(
+                    DragValue::new(&mut options.controls_delay)
+                        .range(0..=120)
+                        .suffix(" s"),
+                );
+                if options.controls_delay == 0 {
+                    ui.weak(translate("Off"));
+                }
+            });
             ui.horizontal(|ui| {
                 ui.label(translate("Hide cursor after"));
                 ui.add(

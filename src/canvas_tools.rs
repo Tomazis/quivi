@@ -13,6 +13,8 @@ const ACTIONS: &[(&str, &str)] = &[
     ("Transparency grid", "Transparency grid"),
     ("Previous image", "Previous"),
     ("Next image", "Next"),
+    ("Single view", "Single view"),
+    ("Pixel comparison", "Compare pixels"),
 ];
 
 fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
@@ -78,6 +80,15 @@ fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
                 );
             }
         }
+        12 => {
+            frame(Vec2::ZERO, vec2(18., 15.));
+            line(vec2(-4., 0.), vec2(4., 0.));
+        }
+        13 => {
+            for offset in [-3., 3.] {
+                frame(Vec2::splat(offset), Vec2::splat(11.));
+            }
+        }
         10 | 11 => {
             let sign = if index == 10 { -1. } else { 1. };
             for vertical in [-6., 6.] {
@@ -100,23 +111,68 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
     if !state.opts.toolbar || view.width() < inset + 64. || view.height() < 62. {
         return None;
     }
-    let icons: &[usize] = if state.board {
-        &[0, 1, 2, 3, 4, 5, 9, 6]
+    let mut icons = if state.board {
+        vec![3, 4, 5, 9, 6]
     } else {
-        &[10, 11, 0, 1, 2, 7, 8, 9, 4, 5, 6]
+        vec![7, 8, 9, 4, 5, 6]
     };
+    if state.in_split {
+        icons.splice(0..0, [12, 13]);
+    }
     let columns = (((view.width() - inset - 24.) / 34.).floor() as usize).clamp(1, icons.len());
     let size = vec2(
         columns as f32 * 34. + 10.,
         icons.len().div_ceil(columns) as f32 * 34. + 10.,
     );
-    let bounds = Rect::from_min_size(view.right_top() + vec2(-size.x - inset, 14.), size);
+    let mut action = panel(
+        ctx,
+        state,
+        "canvas-tools",
+        &icons,
+        columns,
+        Rect::from_min_size(view.right_top() - vec2(size.x + inset, -14.), size),
+    );
+    if view.height() > 225. {
+        action = action.or_else(|| {
+            panel(
+                ctx,
+                state,
+                "zoom-tools",
+                &[1, 2, 0],
+                1,
+                Rect::from_center_size(view.left_center() + vec2(36., 0.), vec2(44., 112.)),
+            )
+        });
+    }
+    if !state.board && view.height() > 128. {
+        action = action.or_else(|| {
+            panel(
+                ctx,
+                state,
+                "page-tools",
+                &[10, 11],
+                2,
+                Rect::from_center_size(view.center_bottom() - vec2(0., 36.), vec2(78., 44.)),
+            )
+        });
+    }
+    action
+}
+fn panel(
+    ctx: &Context,
+    state: &State,
+    key: &str,
+    icons: &[usize],
+    columns: usize,
+    bounds: Rect,
+) -> Option<String> {
+    let size = bounds.size();
     let hovered = ctx
         .pointer_hover_pos()
         .is_some_and(|position| bounds.contains(position));
-    let opacity = 0.52 + 0.48 * ctx.animate_bool_with_time(Id::new("tools-fade"), hovered, 0.16);
+    let opacity = 0.52 + 0.48 * ctx.animate_bool_with_time(Id::new((key, "fade")), hovered, 0.16);
     let mut action = None;
-    Area::new(Id::new("canvas-tools"))
+    Area::new(Id::new(key))
         .fixed_pos(bounds.min)
         .movable(false)
         .order(Order::Middle)

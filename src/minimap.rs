@@ -151,6 +151,28 @@ impl State {
                         Color32::WHITE,
                     );
                 }
+                if count <= 144 {
+                    let step = map.size() / grid;
+                    for (index, path) in self.files.iter().enumerate() {
+                        if let Some((texture, dimensions, _)) = cache.map_texture(path) {
+                            let cell = Rect::from_min_size(
+                                map.min
+                                    + vec2((index % columns) as f32, (index / columns) as f32)
+                                        * step,
+                                step,
+                            );
+                            let fit = ((step - Vec2::splat(1.)).max(Vec2::splat(1.)) / *dimensions)
+                                .min_elem();
+                            painter.rect_filled(cell, 0., Color32::from_rgb(25, 29, 35));
+                            painter.image(
+                                texture.id(),
+                                Rect::from_center_size(cell.center(), *dimensions * fit),
+                                Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                                Color32::WHITE,
+                            );
+                        }
+                    }
+                }
                 let frame = viewport(map, scale, self.pan, view.size());
                 if response.drag_started() {
                     let origin = ctx

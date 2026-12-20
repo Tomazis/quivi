@@ -87,3 +87,12 @@ Use **+** or **Ctrl+T** to open a tab. The menu next to **+** opens multiple fil
 On the canvas, Ctrl-click toggles an image, Shift-click selects a range and Shift-drag draws a selection box. Ctrl+A selects images only when the canvas has focus. Right-click two selected images and choose **Compare** to open them side by side. The original canvas stays open.
 
 In **Combine & split**, enter a **Base name** or leave it empty to use each source name. **Save pieces…** starts in the source folder and adds numbered suffixes like `scan-001.png`. Name collisions produce numbered copies such as `scan-001 (2).png`.
+
+## Viewer controls and comparison
+
+- Drag an image from Files or Ctrl-drag it from the canvas onto the tab strip. Use the same strip for files dropped from Explorer.
+- Zoom controls are on the left. Previous and next are at the bottom of the viewer. Set **Settings → Viewing → Hide controls after** to 0 to keep controls visible, or choose 1–120 seconds. The default is 3 seconds.
+- Drag the separator between two views and double-click it to restore equal sizes. **Single view** keeps the focused pane and leaves both tabs open. In **Combine & split**, drag the yellow line before applying the cut.
+- **Compare pixels** highlights matching pixels in green and different pixels in red. Tolerance is the largest permitted difference per channel (0–255) in premultiplied RGBA. The percentage uses every pixel in the shared top-left area at source resolution. Animation comparison uses the first frame. The overlay groups pixels in large images to fit a 2048 px texture.
+- Use the GIF controls to pause, resume, step, restart, or change speed. **Frames…** opens the frame picker. Select the desired frames and use **Save frames…** to export full-size PNGs.
+- Folder and archive sorting is independent from image sorting. **Type** groups folders and file extensions. Use the refresh button or F5 to rescan. Similarity search keeps the original visible, and deleting a result keeps the search window open.

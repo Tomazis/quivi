@@ -86,6 +86,8 @@ struct Snapshot {
     columns: usize,
     sort: library::Sort,
     descending: bool,
+    dir_sort: library::Sort,
+    dir_descending: bool,
     spread: bool,
     rtl: bool,
     webtoon: bool,
@@ -134,6 +136,8 @@ impl Snapshot {
             columns: document.opts.columns,
             sort: document.sort,
             descending: document.descending,
+            dir_sort: document.dir_sort,
+            dir_descending: document.dir_descending,
             spread: document.opts.spread,
             rtl: document.opts.rtl,
             webtoon: document.opts.webtoon,
@@ -213,6 +217,8 @@ impl Snapshot {
         document.opts.columns = self.columns;
         document.sort = self.sort;
         document.descending = self.descending;
+        document.dir_sort = self.dir_sort;
+        document.dir_descending = self.dir_descending;
         document.opts.spread = self.spread;
         document.opts.rtl = self.rtl;
         document.opts.webtoon = self.webtoon;

@@ -5,7 +5,7 @@ use image::{
 };
 use std::{fs::File, io::BufReader, time::Duration};
 
-fn frames(path: &Path) -> Result<Option<image::Frames<'static>>> {
+pub fn frames(path: &Path) -> Result<Option<image::Frames<'static>>> {
     let reader = BufReader::new(File::open(path)?);
     Ok(
         match path
@@ -69,8 +69,18 @@ pub struct Player {
     texture: Option<TextureHandle>,
     due: f64,
     pub paused: bool,
+    pub speed: f64,
+    step: bool,
+    restart: bool,
 }
 impl Player {
+    pub fn advance(&mut self) {
+        self.paused = true;
+        self.step = true;
+    }
+    pub fn restart(&mut self) {
+        self.restart = true;
+    }
     pub fn available(&self) -> bool {
         self.rx.is_some()
     }
@@ -91,9 +101,11 @@ impl Player {
             )
         });
         if self.file.as_ref() != file {
+            let replay = self.restart;
             *self = Self::default();
+            self.speed = 1.;
             if let Some(path) = file {
-                self.paused = !autoplay;
+                self.paused = !autoplay && !replay;
                 self.file = Some(path.clone());
                 let path = path.clone();
                 let ctx = ctx.clone();
@@ -104,10 +116,10 @@ impl Player {
                 });
             }
         }
-        if !self.paused {
+        if !self.paused || self.step || self.texture.is_none() {
             let now = ctx.input(|input| input.time);
             if let Some(rx) = &self.rx {
-                if now >= self.due {
+                if self.step || now >= self.due {
                     match rx.try_recv() {
                         Ok((pixels, delay)) => {
                             if let Some(texture) = &mut self.texture {
@@ -119,7 +131,8 @@ impl Player {
                                     TextureOptions::LINEAR,
                                 ))
                             }
-                            self.due = now + delay;
+                            self.due = now + delay / self.speed.max(0.1);
+                            self.step = false;
                         }
                         Err(mpsc::TryRecvError::Disconnected) => self.rx = None,
                         Err(_) => {}

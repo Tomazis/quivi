@@ -5,6 +5,7 @@ mod canvas_tools;
 mod commands;
 mod files;
 mod folder_load;
+mod gif;
 mod icons;
 mod images;
 mod management;
@@ -21,6 +22,7 @@ mod layout;
 mod library;
 mod native_drag;
 mod options;
+mod pixels;
 mod playback;
 mod search;
 use layout::*;
@@ -85,6 +87,11 @@ struct Viewer {
 }
 #[derive(Default)]
 struct State {
+    in_split: bool,
+    unsplit: bool,
+    pixel_request: bool,
+    overlay: Option<pixels::Overlay>,
+    controls_since: Option<f64>,
     minimap: minimap::Minimap,
     performance: performance::Performance,
     preview_focus: Option<Pos2>,
@@ -100,6 +107,7 @@ struct State {
     rotation: usize,
     fit: usize,
     player: playback::Player,
+    frames: Option<gif::Picker>,
     about: bool,
     guide: bool,
     wallpaper: Option<wallpaper::Wallpaper>,
@@ -111,6 +119,8 @@ struct State {
     pending: Option<(PathBuf, PathBuf)>,
     check_at: f64,
     refresh_textures: bool,
+    dir_sort: library::Sort,
+    dir_descending: bool,
     sort: library::Sort,
     descending: bool,
     clips: Vec<tempfile::TempDir>,
@@ -245,6 +255,32 @@ impl State {
         self.zoom = 1.;
         self.pan = Vec2::ZERO;
         self.center_board()
+    }
+    fn controls_visible(&mut self, ctx: &Context) -> bool {
+        let now = ctx.input(|input| input.time);
+        if ctx.input(|input| {
+            input.pointer.any_down()
+                || input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::PointerMoved(_)
+                            | Event::PointerButton { .. }
+                            | Event::MouseWheel { .. }
+                    )
+                })
+        }) {
+            self.controls_since = Some(now)
+        }
+        let delay = self.opts.controls_delay;
+        if delay == 0 {
+            return true;
+        }
+        let remaining = *self.controls_since.get_or_insert(now) + delay as f64 - now;
+        if remaining <= 0. {
+            return false;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        true
     }
     fn canvas_select(&mut self, index: usize, modifiers: Modifiers) {
         self.list_focus = false;
@@ -499,10 +535,14 @@ fn draw_document(
             state.list_focus = false;
         }
         state.reading.viewport = view.size();
-        if focused {
+        let visible = focused && state.controls_visible(ctx);
+        if visible {
+            state.gif_controls(ctx, view);
             if let Some(action) = canvas_tools::toolbar(ctx, view, state) {
                 mouse_command = Some(action)
             }
+        }
+        if focused {
             state.idle_pointer(ctx, response.hovered());
         }
         let paint = ui.painter();
@@ -546,7 +586,7 @@ fn draw_document(
             );
             return;
         }
-        if focused {
+        if visible {
             adjusting_columns = canvas_tools::column_slider(ctx, view, state);
         }
         if state.board
@@ -699,7 +739,7 @@ fn draw_document(
                 }
             }
         }
-        if focused {
+        if visible {
             state.show_minimap(ctx, view, cache);
         }
         let center = view.center() + state.pan;
@@ -792,7 +832,11 @@ fn draw_document(
                             if state.board { 6. } else { 10. },
                         );
                     }
-                    let id = if index == frame_index {
+                    let overlay = state
+                        .overlay
+                        .as_ref()
+                        .filter(|overlay| overlay.applies(path));
+                    let id = if index == frame_index && overlay.is_none() {
                         frame_id.unwrap_or(tex.id())
                     } else {
                         tex.id()
@@ -808,6 +852,13 @@ fn draw_document(
                         cell.center(),
                     );
                     paint.add(Shape::mesh(mesh));
+                    if let Some(overlay) = overlay {
+                        overlay.paint(
+                            paint,
+                            Rect::from_center_size(cell.center(), rotated(size, rotation) * scale),
+                            rotation as usize,
+                        );
+                    }
                 }
                 result => {
                     let msg = match result {
@@ -968,17 +1019,19 @@ fn draw_document(
         } else if state.board && response.clicked() {
             state.clear_selection();
         } else if !state.board {
-            let close = ui
-                .put(
-                    Rect::from_min_size(view.right_top() + vec2(-49., 19.), vec2(34., 34.)),
-                    Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
-                        .fill(Color32::from_gray(48)),
-                )
-                .on_hover_text(local("Return to canvas"));
-            if close.clicked() || response.double_clicked() {
+            let close = visible
+                && ui
+                    .put(
+                        Rect::from_min_size(view.right_top() + vec2(-49., 19.), vec2(34., 34.)),
+                        Button::new(RichText::new("×").size(23.).color(Color32::WHITE))
+                            .fill(Color32::from_gray(48)),
+                    )
+                    .on_hover_text(local("Return to canvas"))
+                    .clicked();
+            if close || response.double_clicked() {
                 ctx.request_repaint()
             }
-            if close.clicked() {
+            if close {
                 state.toggle_view()
             } else if response.double_clicked() {
                 state.double_click(
@@ -1000,10 +1053,111 @@ fn draw_document(
     });
     if let Some(cmd) = mouse_command {
         if !matches!(cmd.as_str(), "None" | "Context menu") {
-            state.command(&cmd, ctx)
+            match cmd.as_str() {
+                "Single view" => state.unsplit = true,
+                "Pixel comparison" => {
+                    state.pixel_request = true;
+                    ctx.request_repaint();
+                }
+                _ => state.command(&cmd, ctx),
+            }
         }
     }
     adjusting_columns
+}
+fn file_drags(ctx: &Context, state: &mut State, tabs: &tabs::Tabs) {
+    if state.loading.is_none()
+        && state.frames.is_none()
+        && !state.manager.modal()
+        && state.pending.is_none()
+        && !state.settings
+        && state.wallpaper.is_none()
+    {
+        let events = ctx.input(|input| input.events.clone());
+        for event in events {
+            match event {
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    state.drag_origin = if ctx.layer_id_at(pos).is_some_and(|layer| {
+                        [
+                            "canvas-minimap",
+                            "canvas-columns",
+                            "canvas-tools",
+                            "zoom-tools",
+                            "page-tools",
+                            "gif-tools",
+                        ]
+                        .iter()
+                        .any(|name| layer.id == Id::new(*name))
+                    }) {
+                        None
+                    } else {
+                        state.file_drag_at(pos, modifiers.ctrl && !modifiers.shift)
+                    };
+                }
+                Event::PointerMoved(pos)
+                | Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => {
+                    if let Some((start, index)) = state.drag_origin {
+                        if pos.distance(start) > state.opts.threshold {
+                            ctx.set_cursor_icon(CursorIcon::Grabbing);
+                            if let Some(path) = state.files.get(index).cloned() {
+                                if tabs.over_strip(pos) {
+                                    state.editor.incoming = None;
+                                    tabs.highlight_drop(ctx);
+                                    ctx.set_cursor_icon(CursorIcon::Copy);
+                                    if !ctx.input(|input| input.pointer.primary_down()) {
+                                        state.new_tab = Some(state.persisted_path(&path));
+                                        state.drag_origin = None;
+                                        ctx.request_repaint();
+                                    }
+                                } else if ctx.input(|input| {
+                                    input.pointer.primary_down()
+                                        && !input.screen_rect().contains(pos)
+                                }) {
+                                    state.drag_origin = None;
+                                    state.editor.incoming = None;
+                                    match native_drag::start(&path) {
+                                        Ok(Some(dir)) => {
+                                            state.pending = Some((path, dir));
+                                            ctx.send_viewport_cmd(ViewportCommand::Focus);
+                                        }
+                                        Ok(None) => {}
+                                        Err(error) => state.message = error.to_string(),
+                                    }
+                                    ctx.input_mut(|input| input.pointer = Default::default());
+                                    ctx.stop_dragging();
+                                    ctx.request_repaint();
+                                    break;
+                                } else if state.join && state.editor.incoming.is_none() {
+                                    match Piece::new(path) {
+                                        Ok(piece) => state.editor.incoming = Some(piece),
+                                        Err(error) => state.message = error.to_string(),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ctx.input(|index| index.pointer.primary_down()) {
+            state.drag_origin = None
+        }
+    } else {
+        state.drag_origin = None;
+        state.editor.incoming = None
+    }
 }
 impl eframe::App for Viewer {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -1020,81 +1174,7 @@ impl eframe::App for Viewer {
             state.poll_scan(ctx);
         }
         state.watch(ctx);
-        if state.loading.is_none()
-            && !state.manager.modal()
-            && state.pending.is_none()
-            && !state.settings
-            && state.wallpaper.is_none()
-        {
-            let events = ctx.input(|input| input.events.clone());
-            for event in events {
-                match event {
-                    Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => {
-                        state.drag_origin = if ctx.layer_id_at(pos).is_some_and(|layer| {
-                            ["canvas-minimap", "canvas-columns", "canvas-tools"]
-                                .iter()
-                                .any(|name| layer.id == Id::new(*name))
-                        }) {
-                            None
-                        } else {
-                            state.file_drag_at(pos, modifiers.ctrl && !modifiers.shift)
-                        };
-                    }
-                    Event::PointerMoved(pos)
-                    | Event::PointerButton {
-                        pos,
-                        button: PointerButton::Primary,
-                        pressed: false,
-                        ..
-                    } => {
-                        if let Some((start, index)) = state.drag_origin {
-                            if pos.distance(start) > state.opts.threshold {
-                                ctx.set_cursor_icon(CursorIcon::Grabbing);
-                                if let Some(path) = state.files.get(index).cloned() {
-                                    if ctx.input(|input| {
-                                        input.pointer.primary_down()
-                                            && !input.screen_rect().contains(pos)
-                                    }) {
-                                        state.drag_origin = None;
-                                        state.editor.incoming = None;
-                                        match native_drag::start(&path) {
-                                            Ok(Some(dir)) => {
-                                                state.pending = Some((path, dir));
-                                                ctx.send_viewport_cmd(ViewportCommand::Focus);
-                                            }
-                                            Ok(None) => {}
-                                            Err(error) => state.message = error.to_string(),
-                                        }
-                                        ctx.input_mut(|input| input.pointer = Default::default());
-                                        ctx.stop_dragging();
-                                        ctx.request_repaint();
-                                        break;
-                                    } else if state.join && state.editor.incoming.is_none() {
-                                        match Piece::new(path) {
-                                            Ok(piece) => state.editor.incoming = Some(piece),
-                                            Err(error) => state.message = error.to_string(),
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !ctx.input(|index| index.pointer.primary_down()) {
-                state.drag_origin = None
-            }
-        } else {
-            state.drag_origin = None;
-            state.editor.incoming = None
-        }
+        file_drags(ctx, state, &self.tabs);
         state.sources.clear();
         if state
             .notice_until
@@ -1141,7 +1221,7 @@ impl eframe::App for Viewer {
                 }
             }
         }
-        let dropped: Vec<_> = ctx.input(|input| {
+        let mut dropped: Vec<_> = ctx.input(|input| {
             input
                 .raw
                 .dropped_files
@@ -1149,11 +1229,20 @@ impl eframe::App for Viewer {
                 .filter_map(|file| file.path.clone())
                 .collect()
         });
+        if !dropped.is_empty()
+            && ctx
+                .pointer_hover_pos()
+                .is_some_and(|point| self.tabs.over_strip(point))
+        {
+            self.tabs.open_dropped(state, std::mem::take(&mut dropped));
+            ctx.request_repaint();
+        }
         if state.files.is_empty() && !dropped.is_empty() {
             state.board = dropped[0].is_dir();
         }
         state.open(dropped);
         let shortcuts = state.loading.is_none()
+            && state.frames.is_none()
             && !state.manager.modal()
             && state.pending.is_none()
             && state.wallpaper.is_none()
@@ -1348,6 +1437,7 @@ impl eframe::App for Viewer {
         }
         state.confirm_drop(ctx);
         state.manage(ctx);
+        state.frame_dialog(ctx);
         if state.saving.is_none() && !state.archives.is_empty() {
             state.archives.retain(|directory| {
                 state.folder.as_deref() == Some(directory.path())
@@ -1450,6 +1540,29 @@ mod navigation {
             pan: vec2(37., -98.),
             ..Default::default()
         }
+    }
+    #[test]
+    fn hidden_controls_wake_on_mouse_motion() {
+        let mut state = canvas();
+        state.opts.controls_delay = 3;
+        let context = Context::default();
+        for (time, events, expected) in [
+            (0., vec![], true),
+            (3.1, vec![], false),
+            (4., vec![Event::PointerMoved(pos2(24., 36.))], true),
+            (7.2, vec![], false),
+        ] {
+            let _ = context.run(
+                RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| assert_eq!(state.controls_visible(ctx), expected),
+            );
+        }
+        state.opts.controls_delay = 0;
+        assert!(state.controls_visible(&context));
     }
     #[test]
     fn canvas_range_toggle_preserves_position() {

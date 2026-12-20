@@ -14,6 +14,8 @@ pub struct Tabs {
     transport: transfer::Transport,
     vertical: bool,
     reversed: bool,
+    ratio: f32,
+    comparison: pixels::Comparison,
 }
 impl Default for Tabs {
     fn default() -> Self {
@@ -27,6 +29,8 @@ impl Default for Tabs {
             transport: Default::default(),
             vertical: false,
             reversed: false,
+            ratio: 0.5,
+            comparison: Default::default(),
         }
     }
 }
@@ -88,8 +92,12 @@ impl Tabs {
         next.inherit(state, false);
         next.load_tab();
         next.reveal = true;
+        next.controls_since = None;
         state.drag_origin = None;
         state.marquee = None;
+        state.overlay = None;
+        next.overlay = None;
+        self.comparison.key_reset();
         state.reading.context = None;
         self.slots[self.active] = Some(std::mem::replace(state, next));
         if self.paired == Some(target) {
@@ -189,7 +197,8 @@ impl Tabs {
             ctx.request_repaint();
         }
         let mut action = state.new_tab.take().map(|path| Action::New(Some(path)));
-        let enabled = !state.manager.modal()
+        let enabled = state.frames.is_none()
+            && !state.manager.modal()
             && !state.settings
             && state.loading.is_none()
             && state.pending.is_none()
@@ -227,6 +236,7 @@ impl Tabs {
                 }
             }
         }
+        self.drag.strip = None;
         if !(state.full && state.opts.hide_bars) {
             TopBottomPanel::top("documents").show(ctx, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
@@ -331,6 +341,25 @@ impl Tabs {
         }
     }
 
+    pub fn over_strip(&self, point: Pos2) -> bool {
+        self.drag
+            .strip
+            .is_some_and(|rect| rect.expand(4.).contains(point))
+    }
+    pub fn highlight_drop(&self, ctx: &Context) {
+        if let Some(strip) = self.drag.strip {
+            ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("tab-target")))
+                .rect_stroke(
+                    strip,
+                    4.,
+                    Stroke::new(2_f32, Color32::LIGHT_BLUE),
+                    StrokeKind::Inside,
+                );
+        }
+    }
+    pub fn open_dropped(&mut self, state: &mut State, paths: Vec<PathBuf>) {
+        self.apply(state, Action::Batch(paths));
+    }
     pub fn panes(
         &mut self,
         ui: &mut Ui,
@@ -342,6 +371,51 @@ impl Tabs {
         self.drag.canvas = Some(bounds);
         let mut active = bounds;
         let mut adjusting = false;
+        state.in_split = self.paired.is_some();
+        let split = if self.paired.is_some() {
+            let axis = usize::from(self.vertical);
+            let mut first = bounds;
+            let mut second = bounds;
+            let extent = bounds.size()[axis].max(1.);
+            let minimum = (135. / extent).min(0.45);
+            let middle = bounds.min[axis] + extent * self.ratio.clamp(minimum, 1. - minimum);
+            let mut grab = bounds;
+            grab.min[axis] = middle - 5.;
+            grab.max[axis] = middle + 5.;
+            let response = ui
+                .interact(grab, ui.id().with("pane-divider"), Sense::click_and_drag())
+                .on_hover_cursor(if self.vertical {
+                    CursorIcon::ResizeVertical
+                } else {
+                    CursorIcon::ResizeHorizontal
+                });
+            if response.double_clicked() {
+                self.ratio = 0.5;
+            } else if response.dragged() {
+                if let Some(position) = response.interact_pointer_pos() {
+                    self.ratio =
+                        ((position[axis] - bounds.min[axis]) / extent).clamp(minimum, 1. - minimum);
+                }
+            }
+            let middle = bounds.min[axis] + extent * self.ratio.clamp(minimum, 1. - minimum);
+            first.max[axis] = middle - 5.;
+            second.min[axis] = middle + 5.;
+            let mut handle = bounds;
+            handle.min[axis] = middle - 2.;
+            handle.max[axis] = middle + 2.;
+            ui.painter().rect_filled(
+                handle,
+                2.,
+                if response.hovered() || response.dragged() {
+                    Color32::LIGHT_BLUE
+                } else {
+                    Color32::from_gray(76)
+                },
+            );
+            (first, second)
+        } else {
+            (bounds, bounds)
+        };
         let mut draw =
             |cache: &mut Cache, document: &mut State, rect: Rect, index: usize, focused: bool| {
                 ui.scope_builder(
@@ -355,7 +429,7 @@ impl Tabs {
                 );
             };
         if let Some(index) = self.paired {
-            let (left, right) = drag::halves(bounds, self.vertical);
+            let (left, right) = split;
             let first = (self.active < index) != self.reversed;
             let (current, other) = if first { (left, right) } else { (right, left) };
             active = current;
@@ -374,7 +448,9 @@ impl Tabs {
             }
             if std::mem::take(&mut secondary.folder_load.changed) {
                 secondary.minimap.invalidate();
+                self.comparison.key_reset();
             }
+            self.comparison.show(ctx, state, secondary);
             if first {
                 draw(cache, state, current, self.active, true);
                 draw(cache, secondary, other, index, false);
@@ -390,7 +466,13 @@ impl Tabs {
             );
         } else {
             self.other_rect = None;
+            state.overlay = None;
+            self.comparison = Default::default();
             draw(cache, state, bounds, self.active, true);
+        }
+        if std::mem::take(&mut state.unsplit) {
+            self.apply(state, Action::Single);
+            ctx.request_repaint();
         }
         (adjusting, active)
     }
@@ -474,6 +556,85 @@ mod tests {
         assert_eq!(state.manager.selection.paths.len(), 2);
         assert_eq!(state.pan, Vec2::ZERO);
         assert!(tabs.other_rect.unwrap().left() > left.right());
+        let divider = pos2(screen.center().x, left.center().y);
+        let shifted = divider + vec2(180., 0.);
+        frame(
+            &mut tabs,
+            &mut state,
+            vec![
+                Event::PointerMoved(divider),
+                button(divider, true, Modifiers::NONE),
+            ],
+            Modifiers::NONE,
+        );
+        frame(
+            &mut tabs,
+            &mut state,
+            vec![Event::PointerMoved(shifted)],
+            Modifiers::NONE,
+        );
+        frame(
+            &mut tabs,
+            &mut state,
+            vec![button(shifted, false, Modifiers::NONE)],
+            Modifiers::NONE,
+        );
+        assert!(tabs.ratio > 0.63, "ratio {}", tabs.ratio);
+        assert!(tabs.other_rect.unwrap().width() < 450.);
+        state.unsplit = true;
+        frame(&mut tabs, &mut state, vec![], Modifiers::NONE);
+        assert!(tabs.paired.is_none());
+        assert_eq!(tabs.slots.len(), 2);
+    }
+    #[test]
+    fn file_list_and_control_canvas_drops_open_new_tabs() -> Result<()> {
+        let context = Context::default();
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("page.png");
+        image::RgbaImage::new(4, 4).save(&path)?;
+        for (source, modifiers) in [
+            (DragSource::FileList, Modifiers::NONE),
+            (DragSource::Image, Modifiers::CTRL),
+        ] {
+            let mut tabs = Tabs::default();
+            let mut state = State::default();
+            state.files = vec![path.clone()];
+            state.board = true;
+            let start = pos2(100., 180.);
+            let target = pos2(150., 14.);
+            state
+                .sources
+                .push((Rect::from_center_size(start, Vec2::splat(35.)), 0, source));
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers,
+            };
+            for events in [
+                vec![],
+                vec![Event::PointerMoved(start), button(start, true)],
+                vec![Event::PointerMoved(target)],
+                vec![button(target, false)],
+                vec![],
+            ] {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 720.))),
+                    events,
+                    modifiers,
+                    ..Default::default()
+                };
+                let _ = context.run(input, |ctx| {
+                    tabs.bar(ctx, &mut state);
+                    crate::file_drags(ctx, &mut state, &tabs);
+                });
+            }
+            assert_eq!(tabs.slots.len(), 2);
+            state.finish_scan()?;
+            assert_eq!(state.current().as_ref(), Some(&path));
+            assert!(tabs.slots[0].as_ref().unwrap().board);
+        }
+        Ok(())
     }
     #[test]
     fn batch_opens_only_visible_folders() -> Result<()> {

@@ -38,7 +38,7 @@ impl State {
         self.player = Default::default();
         self.refresh_textures = true;
         self.loaded = None;
-        self.search = search::Search::default();
+        self.search.reconcile(&self.files);
         self.reorder(focus);
         if missing {
             self.index = old.min(self.files.len().saturating_sub(1));

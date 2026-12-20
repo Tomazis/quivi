@@ -45,7 +45,9 @@ pub struct LayoutEditor {
     moving: Option<usize>,
     cut: bool,
     rows: bool,
-    percent: u32,
+    percent: f32,
+    #[serde(skip)]
+    dragging_cut: bool,
 }
 fn bounds(items: &[Piece]) -> Rect {
     items.iter().fold(Rect::NOTHING, |bounds_rect, piece| {
@@ -88,7 +90,7 @@ fn stem(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-fn available_path(path: &Path) -> Result<PathBuf> {
+pub fn available_path(path: &Path) -> Result<PathBuf> {
     if !path.try_exists()? {
         return Ok(path.to_owned());
     }
@@ -177,15 +179,12 @@ impl LayoutEditor {
     }
     pub fn start_cut(&mut self) {
         self.cut = true;
-        self.percent = 50;
+        self.percent = 50.;
         self.rows = false
     }
     fn offset(&self) -> f32 {
         let size = self.items[self.selected].src.size()[self.rows as usize];
-        (size * self.percent as f32 / 100.)
-            .round()
-            .max(1.)
-            .min(size - 1.)
+        (size * self.percent / 100.).round().max(1.).min(size - 1.)
     }
     fn split(&mut self) {
         let axis = self.rows as usize;
@@ -241,7 +240,11 @@ impl LayoutEditor {
                 ui.selectable_value(&mut self.rows, false, local("Left / right"));
                 ui.selectable_value(&mut self.rows, true, local("Top / bottom"));
             });
-            ui.add(Slider::new(&mut self.percent, 1..=99).suffix("%"));
+            ui.add(
+                Slider::new(&mut self.percent, 0.01..=99.99)
+                    .max_decimals(2)
+                    .suffix("%"),
+            );
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(self.offset() > 0., Button::new(local("Apply split")))
@@ -350,7 +353,45 @@ impl LayoutEditor {
                 self.selected = index
             }
         }
-        if self.moving.is_none()
+        if self.cut && !self.items.is_empty() {
+            let axis = usize::from(self.rows);
+            let rect = screen(self.items[self.selected].rect());
+            let mut handle = rect;
+            let center = rect.min[axis] + self.offset() * scale;
+            handle.min[axis] = center - 7.;
+            handle.max[axis] = center + 7.;
+            if response.drag_started_by(PointerButton::Primary) {
+                self.dragging_cut = ui.input(|input| {
+                    input
+                        .pointer
+                        .press_origin()
+                        .is_some_and(|start| handle.contains(start))
+                });
+            }
+            if self.dragging_cut
+                || response
+                    .hover_pos()
+                    .is_some_and(|point| handle.contains(point))
+            {
+                ui.ctx().set_cursor_icon(if self.rows {
+                    CursorIcon::ResizeVertical
+                } else {
+                    CursorIcon::ResizeHorizontal
+                });
+            }
+            if self.dragging_cut {
+                if let Some(point) = pointer {
+                    self.percent = ((point[axis] - rect.min[axis]) / rect.size()[axis] * 100.)
+                        .clamp(0.01, 99.99);
+                }
+            }
+        }
+        if !response.dragged() {
+            self.dragging_cut = false;
+        }
+        if !self.dragging_cut
+            && !self.cut
+            && self.moving.is_none()
             && ui.input(|input| {
                 input.pointer.primary_down()
                     && input.pointer.is_decidedly_dragging()
@@ -394,6 +435,11 @@ impl LayoutEditor {
                     line_start[row_count] += self.offset() * scale;
                     line_end[row_count] = line_start[row_count];
                     paint.line_segment([line_start, line_end], (2., Color32::YELLOW));
+                    paint.circle_filled(
+                        line_start + (line_end - line_start) * 0.5,
+                        5.,
+                        Color32::YELLOW,
+                    );
                 }
             }
         }
@@ -439,6 +485,48 @@ impl LayoutEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cut_drag_moves_divider_without_moving_piece() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let source = folder.path().join("page.png");
+        image::RgbaImage::new(200, 200).save(&source)?;
+        let mut editor = LayoutEditor::default();
+        editor.add(Piece::new(source)?);
+        editor.start_cut();
+        let context = Context::default();
+        let (mut cache, _) = crate::images::canvas_tests::fixture();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(600., 800.));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let start = pos2(300., 500.);
+        let end = pos2(365., 500.);
+        for events in [
+            vec![],
+            vec![Event::PointerMoved(start), button(start, true)],
+            vec![Event::PointerMoved(end)],
+            vec![button(end, false)],
+        ] {
+            let _ = context.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        editor.show(ui, &mut cache, false, None);
+                    });
+                },
+            );
+        }
+        assert!(editor.offset() > 120.);
+        assert_eq!(editor.items[0].at, Pos2::ZERO);
+        Ok(())
+    }
     #[test]
     fn cube_net_and_pages() -> Result<()> {
         let dir = tempfile::tempdir()?;

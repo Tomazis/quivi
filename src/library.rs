@@ -4,13 +4,21 @@ use arboard::{Clipboard, ImageData};
 pub enum Sort {
     #[default]
     Name,
+    Type,
     Modified,
     Size,
+}
+pub fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
 }
 impl Sort {
     fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
+            Self::Type => "Type",
             Self::Modified => "Date modified",
             Self::Size => "File size",
         }
@@ -29,6 +37,7 @@ impl State {
             Sort::Size => self
                 .files
                 .sort_by_cached_key(|path| path.metadata().map(|metadata| metadata.len()).ok()),
+            Sort::Type => self.files.sort_by_cached_key(|path| extension(path)),
             Sort::Name => {}
         }
         if self.descending {
@@ -55,25 +64,31 @@ impl State {
         }
         self.center_board();
     }
-    pub fn sort_controls(&mut self, ui: &mut Ui) {
-        let old = (self.sort, self.descending);
+    pub fn sort_controls(&mut self, ui: &mut Ui, folders: bool) {
+        let (mut sort, mut descending) = if folders {
+            (self.dir_sort, self.dir_descending)
+        } else {
+            (self.sort, self.descending)
+        };
+        let mut refresh = false;
+        let old = (sort, descending);
         ui.horizontal(|ui| {
-            ComboBox::from_id_salt("sort")
-                .width((ui.available_width() - 40.).clamp(95., 230.))
-                .selected_text(local(self.sort.title()))
+            ComboBox::from_id_salt(("sort", folders))
+                .width((ui.available_width() - 78.).clamp(58., 230.))
+                .selected_text(local(sort.title()))
                 .show_ui(ui, |ui| {
-                    for mode in [Sort::Name, Sort::Modified, Sort::Size] {
+                    for mode in [Sort::Name, Sort::Modified, Sort::Size, Sort::Type] {
                         if ui
-                            .selectable_value(&mut self.sort, mode, local(mode.title()))
+                            .selectable_value(&mut sort, mode, local(mode.title()))
                             .changed()
                         {
-                            self.descending = mode != Sort::Name;
+                            descending = matches!(mode, Sort::Modified | Sort::Size);
                         }
                     }
                 });
             let arrow = ui.add_sized([27., 24.], Button::new(""));
             let center = arrow.rect.center();
-            let dy = if self.descending { 3. } else { -3. };
+            let dy = if descending { 3. } else { -3. };
             ui.painter().add(Shape::convex_polygon(
                 vec![
                     center + vec2(-5., -dy),
@@ -84,17 +99,31 @@ impl State {
                 Stroke::NONE,
             ));
             if arrow
-                .on_hover_text(if self.descending {
+                .on_hover_text(if descending {
                     local("Descending · click to reverse")
                 } else {
                     local("Ascending · click to reverse")
                 })
                 .clicked()
             {
-                self.descending = !self.descending
+                descending = !descending
             }
+            refresh = ui
+                .add_sized([26., 24.], Button::new("↻"))
+                .on_hover_text(format!("{} (F5)", local("Refresh")))
+                .clicked();
         });
-        if old != (self.sort, self.descending) {
+        if refresh {
+            self.command("Refresh", ui.ctx());
+        }
+        if old != (sort, descending) {
+            if folders {
+                self.dir_sort = sort;
+                self.dir_descending = descending;
+            } else {
+                self.sort = sort;
+                self.descending = descending;
+            }
             if self.folder.is_some() {
                 self.restart_scan(false)
             } else {

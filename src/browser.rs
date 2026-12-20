@@ -191,6 +191,7 @@ impl State {
         }
 
         if !self.dirs.is_empty() {
+            self.sort_controls(ui, true);
             ScrollArea::vertical()
                 .id_salt("directories")
                 .max_height((ui.available_height() * 0.32).max(64.))
@@ -231,7 +232,7 @@ impl State {
             return;
         }
         if self.folder.is_some() || !self.files.is_empty() {
-            self.sort_controls(ui);
+            self.sort_controls(ui, false);
         }
         if self.files.is_empty() && self.folder_load.scanning() {
             return;

@@ -442,6 +442,22 @@ impl Cache {
         }
         None
     }
+    pub fn map_texture(&self, path: &Path) -> Option<&Thumbnail> {
+        self.entries
+            .get(&(path.to_owned(), true))
+            .and_then(|(loaded, _)| loaded.as_ref().ok())
+            .or_else(|| {
+                self.entries
+                    .get(&(path.to_owned(), false))
+                    .and_then(|(loaded, _)| loaded.as_ref().ok())
+            })
+            .or_else(|| {
+                self.thumbnails
+                    .textures
+                    .get(path)
+                    .map(|(thumbnail, _)| thumbnail)
+            })
+    }
     pub fn map_tile(&self, path: &Path) -> Option<&ColorImage> {
         self.thumbnails.tiles.get(path)
     }

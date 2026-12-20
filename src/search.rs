@@ -142,12 +142,31 @@ fn duplicates_and_resized_matches() -> Result<()> {
 #[derive(Default)]
 pub struct Search {
     open: bool,
+    original: Option<PathBuf>,
+    skipped: usize,
     title: String,
     rows: Vec<Row>,
     note: String,
     total: usize,
     progress: Arc<AtomicUsize>,
     rx: Option<mpsc::Receiver<Result<(Vec<Row>, usize)>>>,
+}
+impl Search {
+    pub fn reconcile(&mut self, files: &[PathBuf]) {
+        if !self.open {
+            return;
+        }
+        let present: std::collections::HashSet<_> = files.iter().collect();
+        self.rows.retain(|(_, path)| present.contains(path));
+        if self.original.is_none() {
+            let mut counts = std::collections::HashMap::new();
+            for (group, _) in &self.rows {
+                *counts.entry(group.clone()).or_insert(0usize) += 1;
+            }
+            self.rows.retain(|(group, _)| counts[group] > 1);
+        }
+        self.note = format!("{} results · {} skipped", self.rows.len(), self.skipped);
+    }
 }
 impl State {
     pub fn find(&mut self, ctx: &Context, similar: bool) {
@@ -160,6 +179,7 @@ impl State {
                 || "Duplicate images".into(),
                 |path| format!("Similar to {}", name(path)),
             ),
+            original: target.clone(),
             total: files.len(),
             rx: Some(rx),
             open: true,
@@ -182,18 +202,46 @@ impl State {
             match result {
                 Ok((rows, skipped)) => {
                     search.rows = rows;
+                    search.skipped = skipped;
                     search.note = format!("{} results · {skipped} skipped", search.rows.len())
                 }
                 Err(error) => search.note = error.to_string(),
             }
         }
         let mut pick = None;
+        let mut remove = None;
         Window::new(&search.title)
             .id(Id::new("search"))
             .open(&mut search.open)
             .default_pos(pos2(230., 85.))
-            .default_width(345.)
+            .default_width(420.)
             .show(ctx, |ui| {
+                if let Some(path) = &search.original {
+                    ui.strong(local("Original"));
+                    if self.files.contains(path) {
+                        if let Some(Ok((texture, _, _))) =
+                            cache.get(path, false).or_else(|| cache.get(path, true))
+                        {
+                            let size = texture.size_vec2();
+                            let scale = (ui.available_width() / size.x).min(180. / size.y).min(1.);
+                            if ui
+                                .add(
+                                    Image::new(&texture)
+                                        .fit_to_exact_size(size * scale)
+                                        .sense(Sense::click()),
+                                )
+                                .clicked()
+                            {
+                                pick = Some(path.clone());
+                            }
+                        }
+                        ui.label(name(path))
+                            .on_hover_text(path.display().to_string());
+                    } else {
+                        ui.weak(local("Original unavailable"));
+                    }
+                    ui.separator();
+                }
                 if search.rx.is_some() {
                     ui.label(format!(
                         "Scanning {} of {}",
@@ -217,7 +265,12 @@ impl State {
                                 }
                                 if ui
                                     .add_sized(
-                                        [ui.available_width(), 54.],
+                                        [
+                                            (ui.available_width()
+                                                - if self.archive.is_none() { 72. } else { 0. })
+                                            .max(40.),
+                                            54.,
+                                        ],
                                         Button::new(format!("{tag}   {}", name(path)))
                                             .selected(self.files.get(self.index) == Some(path)),
                                     )
@@ -225,6 +278,11 @@ impl State {
                                     .clicked()
                                 {
                                     pick = Some(path.clone())
+                                }
+                                if self.archive.is_none()
+                                    && ui.small_button(local("Delete")).clicked()
+                                {
+                                    remove = Some(path.clone());
                                 }
                             });
                         }
@@ -234,10 +292,32 @@ impl State {
         if !search.open {
             *search = Search::default()
         }
+        if let Some(path) = remove {
+            self.request_removal(vec![path]);
+        }
         if let Some(path) = pick {
             if let Some(index) = self.files.iter().position(|file| *file == path) {
                 self.select(index)
             }
         }
     }
+}
+
+#[test]
+fn deletion_keeps_remaining_groups_open() {
+    let mut search = Search {
+        open: true,
+        ..Default::default()
+    };
+    search.rows = vec![
+        ("one".into(), "copy".into()),
+        ("one".into(), "original".into()),
+        ("two".into(), "first".into()),
+        ("two".into(), "second".into()),
+    ];
+    search.reconcile(&["original".into(), "first".into(), "second".into()]);
+    assert!(search.open);
+    assert_eq!(search.rows.len(), 2);
+    search.reconcile(&["original".into(), "first".into()]);
+    assert!(search.open && search.rows.is_empty());
 }
