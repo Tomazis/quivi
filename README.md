@@ -96,3 +96,11 @@ In **Combine & split**, enter a **Base name** or leave it empty to use each sour
 - **Compare pixels** highlights matching pixels in green and different pixels in red. Tolerance is the largest permitted difference per channel (0–255) in premultiplied RGBA. The percentage uses every pixel in the shared top-left area at source resolution. Animation comparison uses the first frame. The overlay groups pixels in large images to fit a 2048 px texture.
 - Use the GIF controls to pause, resume, step, restart, or change speed. **Frames…** opens the frame picker. Select the desired frames and use **Save frames…** to export full-size PNGs.
 - Folder and archive sorting is independent from image sorting. **Type** groups folders and file extensions. Use the refresh button or F5 to rescan. Similarity search keeps the original visible, and deleting a result keeps the search window open.
+
+## Multiple canvases
+
+Drop folders or comic archives from Explorer or the sidebar onto the canvas. Each appears to the right in its own grid. Click a grid, including its empty space, to activate it. The file list and commands follow the active grid. Other grids reuse cached previews and show filenames for uncached images.
+
+Choose **Arrange canvases** in the quick toolbar to see the whole group. Drag a grid near the middle of any side of another grid to snap it into place. Press **Esc** or **Done** to return. The padlock above a grid prevents dragging and closing. The × removes the grid from the workspace without deleting files.
+
+Japanese labels use Windows fonts such as Meiryo and Noto Sans JP. Install Japanese supplemental fonts if no compatible font is available.

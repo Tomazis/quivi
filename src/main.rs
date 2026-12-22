@@ -5,6 +5,7 @@ mod canvas_tools;
 mod commands;
 mod files;
 mod folder_load;
+mod fonts;
 mod gif;
 mod icons;
 mod images;
@@ -16,6 +17,7 @@ mod reading;
 mod tabs;
 mod updates;
 mod wallpaper;
+mod workspace;
 use icons::Icon;
 use options::local;
 mod layout;
@@ -45,6 +47,7 @@ fn main() -> eframe::Result {
         },
         Box::new(|cc| {
             let ctx = &cc.egui_ctx;
+            fonts::install(ctx);
             ctx.set_theme(Theme::Dark);
             ctx.set_visuals(Visuals::dark());
             ctx.style_mut(|style| {
@@ -87,6 +90,9 @@ struct Viewer {
 }
 #[derive(Default)]
 struct State {
+    workspace: workspace::Workspace,
+    position: Vec2,
+    locked: bool,
     in_split: bool,
     unsplit: bool,
     pixel_request: bool,
@@ -218,6 +224,7 @@ impl State {
             .map(|(_, index, _)| (pos, *index))
     }
     fn toggle_view(&mut self) {
+        self.workspace.finish();
         if self.board {
             self.camera = Some((self.index, self.zoom, self.pan));
             self.board = false;
@@ -535,7 +542,10 @@ fn draw_document(
             state.list_focus = false;
         }
         state.reading.viewport = view.size();
-        let visible = focused && state.controls_visible(ctx);
+        if focused {
+            state.finish_canvas_drop(ctx, view);
+        }
+        let visible = focused && (state.controls_visible(ctx) || state.workspace.arranging());
         if visible {
             state.gif_controls(ctx, view);
             if let Some(action) = canvas_tools::toolbar(ctx, view, state) {
@@ -546,10 +556,17 @@ fn draw_document(
             state.idle_pointer(ctx, response.hovered());
         }
         let paint = ui.painter();
-        if file_count == 0 && state.folder_load.scanning() {
+        let multiple = state.board && !state.workspace.others.is_empty();
+        if state.board
+            && (state.workspace.arranging() || (!multiple && (file_count == 0 || state.waiting)))
+            && state.workspace_ui(&response, paint, view, cache, focused)
+        {
             return;
         }
-        if file_count == 0 || state.waiting {
+        if !multiple && file_count == 0 && state.folder_load.scanning() {
+            return;
+        }
+        if !multiple && (file_count == 0 || state.waiting) {
             if file_count == 0 && focused {
                 let top = view.center() + vec2(-125., 28.);
                 if ui
@@ -739,11 +756,14 @@ fn draw_document(
                 }
             }
         }
+        if state.board && state.workspace_ui(&response, paint, view, cache, focused) {
+            return;
+        }
         if visible {
             state.show_minimap(ctx, view, cache);
         }
         let center = view.center() + state.pan;
-        let grid_count = state.grid_count();
+        let grid_count = state.grid_count().max(1);
         let cols = state.column_count(grid_count);
         let step = 260. * state.zoom;
         let origin = center - vec2(cols as f32, grid_count.div_ceil(cols) as f32) * step * 0.5;
@@ -1054,6 +1074,10 @@ fn draw_document(
     if let Some(cmd) = mouse_command {
         if !matches!(cmd.as_str(), "None" | "Context menu") {
             match cmd.as_str() {
+                "Arrange canvases" => {
+                    state.toggle_arrange();
+                    ctx.request_repaint();
+                }
                 "Single view" => state.unsplit = true,
                 "Pixel comparison" => {
                     state.pixel_request = true;
@@ -1173,6 +1197,7 @@ impl eframe::App for Viewer {
         if state.loading.is_none() {
             state.poll_scan(ctx);
         }
+        state.poll_workspace(ctx, cache);
         state.watch(ctx);
         file_drags(ctx, state, &self.tabs);
         state.sources.clear();
@@ -1237,10 +1262,15 @@ impl eframe::App for Viewer {
             self.tabs.open_dropped(state, std::mem::take(&mut dropped));
             ctx.request_repaint();
         }
+        let (folders, images): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .partition(|path| path.is_dir() || archives::supported_archive(path));
+        let dropped = images;
         if state.files.is_empty() && !dropped.is_empty() {
             state.board = dropped[0].is_dir();
         }
         state.open(dropped);
+        state.add_canvases(folders, ctx);
         let shortcuts = state.loading.is_none()
             && state.frames.is_none()
             && !state.manager.modal()
@@ -1280,7 +1310,9 @@ impl eframe::App for Viewer {
                     .collect::<Vec<_>>()
             });
             for shortcut in keys {
-                if shortcut == "Escape" && state.updates.open {
+                if shortcut == "Escape" && state.workspace.arranging() {
+                    state.toggle_arrange();
+                } else if shortcut == "Escape" && state.updates.open {
                     state.updates.open = false;
                 } else if shortcut == "Escape" && state.reading.context.is_some() {
                     state.reading.context = None;

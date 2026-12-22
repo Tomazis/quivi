@@ -62,7 +62,7 @@ impl State {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| self.tr("New tab"))
     }
-    fn inherit(&mut self, source: &State, fresh: bool) {
+    pub(crate) fn inherit(&mut self, source: &State, fresh: bool) {
         let mut options = source.opts.clone();
         if !fresh {
             options.webtoon = self.opts.webtoon;
@@ -439,6 +439,7 @@ impl Tabs {
             secondary.sources.clear();
             secondary.archive_progress(ctx, false);
             secondary.poll_scan(ctx);
+            secondary.poll_workspace(ctx, cache);
             secondary.watch(ctx);
             if secondary.folder_load.active() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));

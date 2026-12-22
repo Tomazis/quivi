@@ -210,6 +210,7 @@ impl State {
                                     .image(ui),
                                     name(path),
                                 )
+                                .sense(Sense::click_and_drag())
                                 .selected(
                                     self.manager.selection.paths.contains(path)
                                         || (!self.manager.selection.active
@@ -218,6 +219,20 @@ impl State {
                                 .truncate(),
                             )
                             .on_hover_text(path.display().to_string());
+                        if response.drag_started_by(PointerButton::Primary) {
+                            self.workspace.dragging =
+                                Some(if self.manager.selection.paths.contains(path) {
+                                    self.dirs
+                                        .iter()
+                                        .filter(|entry| {
+                                            self.manager.selection.paths.contains(*entry)
+                                        })
+                                        .cloned()
+                                        .collect()
+                                } else {
+                                    vec![path.clone()]
+                                });
+                        }
                         row_menu(&response, path);
                         if response.double_clicked() {
                             open = Some(path.clone())

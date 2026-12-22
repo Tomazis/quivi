@@ -15,6 +15,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("Next image", "Next"),
     ("Single view", "Single view"),
     ("Pixel comparison", "Compare pixels"),
+    ("Arrange canvases", "Arrange canvases"),
 ];
 
 fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
@@ -84,6 +85,13 @@ fn draw_icon(painter: &Painter, center: Pos2, index: usize, color: Color32) {
             frame(Vec2::ZERO, vec2(18., 15.));
             line(vec2(-4., 0.), vec2(4., 0.));
         }
+        14 => {
+            for left in [-5., 5.] {
+                for top in [-5., 5.] {
+                    frame(vec2(left, top), Vec2::splat(7.));
+                }
+            }
+        }
         13 => {
             for offset in [-3., 3.] {
                 frame(Vec2::splat(offset), Vec2::splat(11.));
@@ -112,12 +120,15 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
         return None;
     }
     let mut icons = if state.board {
-        vec![3, 4, 5, 9, 6]
+        vec![14, 3, 4, 5, 9, 6]
     } else {
         vec![7, 8, 9, 4, 5, 6]
     };
     if state.in_split {
         icons.splice(0..0, [12, 13]);
+    }
+    if state.workspace.arranging() {
+        icons = vec![14];
     }
     let columns = (((view.width() - inset - 24.) / 34.).floor() as usize).clamp(1, icons.len());
     let size = vec2(
@@ -132,7 +143,7 @@ pub fn toolbar(ctx: &Context, view: Rect, state: &State) -> Option<String> {
         columns,
         Rect::from_min_size(view.right_top() - vec2(size.x + inset, -14.), size),
     );
-    if view.height() > 225. {
+    if !state.workspace.arranging() && view.height() > 225. {
         action = action.or_else(|| {
             panel(
                 ctx,
@@ -197,8 +208,13 @@ fn panel(
                 let rect = Rect::from_center_size(center, Vec2::splat(32.));
                 let response = ui
                     .interact(rect, ui.id().with(command), Sense::click())
-                    .on_hover_text(state.tr(tip));
+                    .on_hover_text(state.tr(if index == 14 && state.workspace.arranging() {
+                        "Done"
+                    } else {
+                        tip
+                    }));
                 if response.hovered()
+                    || (index == 14 && state.workspace.arranging())
                     || (index == 4 && state.info)
                     || (index == 5 && state.join)
                     || (index == 6 && state.full)

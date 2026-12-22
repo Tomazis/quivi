@@ -77,6 +77,9 @@ struct Snapshot {
     temp: Vec<(PathBuf, bool)>,
     deferred: Option<PathBuf>,
     board: bool,
+    position: Vec2,
+    locked: bool,
+    canvases: Vec<Snapshot>,
     zoom: f32,
     pan: Vec2,
     camera: Option<(usize, f32, Vec2)>,
@@ -100,6 +103,9 @@ struct Snapshot {
 }
 impl Snapshot {
     fn take(document: &State) -> Result<Self> {
+        if document.workspace.busy() {
+            return Err(local("Wait for loading or saving to finish").into());
+        }
         if document.saving.is_some()
             || document.loading.is_some()
             || document.folder_load.scanning()
@@ -127,6 +133,14 @@ impl Snapshot {
             archive: document.archive.clone(),
             deferred: document.deferred_open.clone(),
             board: document.board,
+            position: document.position,
+            locked: document.locked,
+            canvases: document
+                .workspace
+                .others
+                .iter()
+                .map(Self::take)
+                .collect::<Result<Vec<_>>>()?,
             zoom: document.zoom,
             pan: document.pan,
             camera: document.camera,
@@ -208,6 +222,13 @@ impl Snapshot {
             .collect();
         document.deferred_open = self.deferred;
         document.board = self.board;
+        document.position = self.position;
+        document.locked = self.locked;
+        document.workspace.others = self
+            .canvases
+            .into_iter()
+            .map(Self::restore)
+            .collect::<Result<Vec<_>>>()?;
         document.zoom = self.zoom;
         document.pan = self.pan;
         document.camera = self.camera;
