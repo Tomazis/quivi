@@ -79,6 +79,7 @@ struct Snapshot {
     board: bool,
     position: Vec2,
     locked: bool,
+    collapsed: bool,
     canvases: Vec<Snapshot>,
     zoom: f32,
     pan: Vec2,
@@ -135,6 +136,7 @@ impl Snapshot {
             board: document.board,
             position: document.position,
             locked: document.locked,
+            collapsed: document.collapsed,
             canvases: document
                 .workspace
                 .others
@@ -224,6 +226,7 @@ impl Snapshot {
         document.board = self.board;
         document.position = self.position;
         document.locked = self.locked;
+        document.collapsed = self.collapsed;
         document.workspace.others = self
             .canvases
             .into_iter()

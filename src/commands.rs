@@ -32,6 +32,7 @@ pub const MENU: &[(&str, &[&str])] = &[
             "New folder",
             "Select all",
             "Open selected directory",
+            "Open canvas",
             "Open parent",
             "Open next sibling",
             "Open previous sibling",
@@ -131,22 +132,59 @@ impl State {
         ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.full))
     }
     pub fn command(&mut self, cmd: &str, ctx: &Context) {
+        if cmd == "Open canvas" {
+            self.open_list_canvas();
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(list) = self.workspace.browser.as_mut() {
+            if matches!(
+                cmd,
+                "Open selected directory"
+                    | "Open parent"
+                    | "Open next sibling"
+                    | "Open previous sibling"
+                    | "Open folder..."
+                    | "New folder"
+            ) || (list.list_focus
+                && matches!(
+                    cmd,
+                    "Refresh"
+                        | "Delete"
+                        | "Rename..."
+                        | "Select all"
+                        | "Move..."
+                        | "Move to last folder"
+                        | "Copy file path"
+                        | "Copy image"
+                ))
+            {
+                list.command(cmd, ctx);
+                ctx.request_repaint();
+                return;
+            }
+        }
         let current = self.current().filter(|_| !self.waiting);
         match cmd {
-            "Open files..." => self.open(FileDialog::new().pick_files().unwrap_or_default()),
+            "Open files..." => {
+                if let Some(paths) = FileDialog::new().pick_files() {
+                    self.workspace.browser = None;
+                    self.open(paths)
+                }
+            }
             "Open folder..." => {
                 if let Some(path) = FileDialog::new().pick_folder() {
-                    self.open(vec![path])
+                    self.browse_to(path)
                 }
             }
             "Open selected directory" => {
                 if let Some(dir) = self.selected_dir.clone() {
-                    self.open(vec![dir])
+                    self.browse_to(dir)
                 }
             }
-            "Open parent" => self.parent(),
-            "Open next sibling" => self.sibling(1),
-            "Open previous sibling" => self.sibling(-1),
+            "Open parent" => self.browse_parent(),
+            "Open next sibling" => self.browse_sibling(1),
+            "Open previous sibling" => self.browse_sibling(-1),
             "Next image" => self.go(1),
             "Previous image" => self.go(-1),
             "First image" if !self.files.is_empty() => self.select(0),
@@ -218,6 +256,10 @@ impl State {
             }
             "Hidden files" => {
                 self.opts.hidden = !self.opts.hidden;
+                if let Some(list) = self.workspace.browser.as_mut() {
+                    list.opts.hidden = self.opts.hidden;
+                    list.rescan();
+                }
                 self.rescan()
             }
             "Metadata" => self.info = !self.info,
@@ -433,18 +475,25 @@ impl State {
                                 .map(|(key, _)| key.clone())
                                 .collect::<Vec<_>>()
                                 .join(", ");
+                            let list = self.workspace.browser.as_deref().unwrap_or(self);
+                            let selection = if list.list_focus { list } else { &*self };
                             let enabled = match label {
                                 "Play / pause" => self.player.available(),
-                                "Open selected directory" => self.selected_dir.is_some(),
-                                "Delete" => self.archive.is_none() && self.has_selection(),
-                                "Rename..." => self.rename_target().is_some(),
+                                "Open selected directory" => list.selected_dir.is_some(),
+                                "Open canvas" => {
+                                    list.location().is_some() && !list.folder_load.scanning()
+                                }
+                                "Delete" => {
+                                    selection.archive.is_none() && selection.has_selection()
+                                }
+                                "Rename..." => selection.rename_target().is_some(),
                                 "Delete image" => {
                                     self.archive.is_none()
                                         && !self.waiting
                                         && !self.files.is_empty()
                                 }
                                 "Delete archive" | "Move archive..." => self.archive.is_some(),
-                                "New folder" => self.folder.is_some() && self.archive.is_none(),
+                                "New folder" => list.folder.is_some() && list.archive.is_none(),
                                 "Move to last folder" => {
                                     self.archive.is_none()
                                         && self.has_selection()
@@ -462,7 +511,9 @@ impl State {
                                             .as_ref()
                                             .is_some_and(|path| path.is_dir())
                                 }
-                                "Move..." => self.archive.is_none() && self.has_selection(),
+                                "Move..." => {
+                                    selection.archive.is_none() && selection.has_selection()
+                                }
                                 "Set as wallpaper..."
                                 | "Copy image"
                                 | "Copy file path"

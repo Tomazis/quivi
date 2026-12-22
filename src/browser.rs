@@ -8,6 +8,111 @@ pub fn visible(path: &Path, hidden: bool) -> bool {
                 .is_ok_and(|metadata| metadata.file_attributes() & 2 == 0))
 }
 impl State {
+    fn detached_list(&self) -> Box<State> {
+        let mut list = Box::<State>::default();
+        list.inherit(self, true);
+        list.browsing = true;
+        list.board = true;
+        list.list_focus = true;
+        list.sort = self.sort;
+        list.descending = self.descending;
+        list.dir_sort = self.dir_sort;
+        list.dir_descending = self.dir_descending;
+        list
+    }
+    pub fn browse_to(&mut self, path: PathBuf) {
+        if self.browsing {
+            self.open(vec![path]);
+            self.board = true;
+            return;
+        }
+        self.hide_files = false;
+        let mut list = self.detached_list();
+        list.browse_to(path);
+        self.workspace.browser = Some(list);
+    }
+    pub fn browse_parent(&mut self) {
+        if self.browsing {
+            self.parent();
+            return;
+        }
+        if let Some(old) = self.location().cloned() {
+            if let Some(parent) = old.parent() {
+                self.browse_to(parent.to_owned());
+                self.workspace
+                    .browser
+                    .as_mut()
+                    .unwrap()
+                    .folder_load
+                    .parent_selection = Some(old);
+            }
+        }
+    }
+    pub fn browse_sibling(&mut self, delta: isize) {
+        if self.browsing {
+            self.sibling(delta);
+            return;
+        }
+        if let Some(current) = self.location().cloned() {
+            self.hide_files = false;
+            let mut list = self.detached_list();
+            list.folder = Some(current);
+            list.sibling(delta);
+            self.workspace.browser = Some(list);
+        }
+    }
+    pub fn browser_modal(&self) -> bool {
+        self.workspace.browser.as_ref().is_some_and(|list| {
+            list.manager.modal() || list.pending.is_some() || list.loading.is_some()
+        })
+    }
+    pub fn poll_browser(&mut self, ctx: &Context, tabs: &tabs::Tabs) {
+        let Some(mut list) = self.workspace.browser.take() else {
+            return;
+        };
+        list.inherit(self, false);
+        list.archive_progress(ctx, true);
+        if list.loading.is_none() {
+            list.poll_scan(ctx);
+            list.watch(ctx);
+        }
+        if list.folder_load.active() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        file_drags(ctx, &mut list, tabs);
+        list.sources.clear();
+        if let Some(path) = list.new_tab.take() {
+            self.new_tab = Some(path);
+        }
+        if let Some(piece) = list.editor.incoming.take() {
+            self.editor.incoming = Some(piece);
+        }
+        if !list.message.is_empty() {
+            self.message = std::mem::take(&mut list.message);
+        }
+        self.workspace.browser = Some(list);
+    }
+    pub fn file_panel(&mut self, ui: &mut Ui, cache: &mut Cache) {
+        if let Some(mut list) = self.workspace.browser.take() {
+            list.sidebar(ui, cache);
+            if let Some(paths) = list.workspace.dragging.take() {
+                self.workspace.dragging = Some(paths);
+            }
+            self.hide_files = list.hide_files;
+            let open = list.open_grid || list.open_image;
+            self.workspace.browser = Some(list);
+            if open {
+                self.open_list_canvas();
+                ui.ctx().request_repaint();
+            }
+        } else {
+            self.sidebar(ui, cache);
+            if std::mem::take(&mut self.open_grid) {
+                self.open_list_canvas();
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     pub fn parent(&mut self) {
         if let Some(old) = self.location().cloned() {
             if let Some(dir) = old.parent() {
@@ -153,7 +258,7 @@ impl State {
                 .on_hover_text(self.tr("Open parent"))
                 .clicked()
             {
-                self.parent()
+                self.browse_parent()
             }
             if ui
                 .add(Button::image_and_text(
@@ -190,6 +295,16 @@ impl State {
                 .on_hover_text(dir.display().to_string());
         }
 
+        if self.location().is_some()
+            && ui
+                .add_enabled(
+                    !self.folder_load.scanning() && self.loading.is_none(),
+                    Button::new(local("Open canvas")),
+                )
+                .clicked()
+        {
+            self.open_grid = true;
+        }
         if !self.dirs.is_empty() {
             self.sort_controls(ui, true);
             ScrollArea::vertical()
@@ -242,7 +357,7 @@ impl State {
             ui.separator();
         }
         if let Some(path) = open {
-            self.open(vec![path]);
+            self.browse_to(path);
             ui.ctx().request_repaint();
             return;
         }
@@ -329,7 +444,9 @@ impl State {
                     ));
                     let response = response.on_hover_text(path.display().to_string());
                     row_menu(&response, path);
-                    if response.double_clicked() && self.board {
+                    if response.double_clicked() && self.browsing {
+                        self.open_image = true;
+                    } else if response.double_clicked() && self.board {
                         self.toggle_view()
                     }
                 }

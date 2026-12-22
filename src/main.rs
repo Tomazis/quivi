@@ -93,6 +93,10 @@ struct State {
     workspace: workspace::Workspace,
     position: Vec2,
     locked: bool,
+    collapsed: bool,
+    browsing: bool,
+    open_grid: bool,
+    open_image: bool,
     in_split: bool,
     unsplit: bool,
     pixel_request: bool,
@@ -540,10 +544,16 @@ fn draw_document(
         let response = ui.allocate_rect(view, Sense::click_and_drag());
         if response.clicked() || response.drag_started() || response.secondary_clicked() {
             state.list_focus = false;
+            if let Some(list) = state.workspace.browser.as_mut() {
+                list.list_focus = false;
+            }
         }
         state.reading.viewport = view.size();
         if focused {
             state.finish_canvas_drop(ctx, view);
+        }
+        if focused && state.board && state.folder_menu(ctx, view) {
+            return;
         }
         let visible = focused && (state.controls_visible(ctx) || state.workspace.arranging());
         if visible {
@@ -556,17 +566,19 @@ fn draw_document(
             state.idle_pointer(ctx, response.hovered());
         }
         let paint = ui.painter();
-        let multiple = state.board && !state.workspace.others.is_empty();
+        let grid_visible = state.board
+            && (!state.workspace.others.is_empty() || (state.folder.is_some() && !state.waiting));
         if state.board
-            && (state.workspace.arranging() || (!multiple && (file_count == 0 || state.waiting)))
+            && (state.workspace.arranging()
+                || (!grid_visible && (file_count == 0 || state.waiting)))
             && state.workspace_ui(&response, paint, view, cache, focused)
         {
             return;
         }
-        if !multiple && file_count == 0 && state.folder_load.scanning() {
+        if !grid_visible && file_count == 0 && state.folder_load.scanning() {
             return;
         }
-        if !multiple && (file_count == 0 || state.waiting) {
+        if !grid_visible && (file_count == 0 || state.waiting) {
             if file_count == 0 && focused {
                 let top = view.center() + vec2(-125., 28.);
                 if ui
@@ -603,10 +615,12 @@ fn draw_document(
             );
             return;
         }
-        if visible {
+        let moving_grid = focused && state.move_header(&response, view);
+        if visible && !state.collapsed {
             adjusting_columns = canvas_tools::column_slider(ctx, view, state);
         }
         if state.board
+            && !moving_grid
             && response.drag_started_by(PointerButton::Primary)
             && ctx.input(|input| input.modifiers.shift)
         {
@@ -629,7 +643,8 @@ fn draw_document(
                     })
             });
         }
-        if state.marquee.is_none()
+        if !moving_grid
+            && state.marquee.is_none()
             && state.reading.panning
             && (response.dragged_by(PointerButton::Middle)
                 || (state.opts.left_pan
@@ -647,7 +662,7 @@ fn draw_document(
         let mut page_scroll = 0.;
         let mut horizontal = 0.;
         let mut wheel = 0.;
-        if let Some(mouse) = response.hover_pos() {
+        if let Some(mouse) = response.hover_pos().filter(|_| !moving_grid) {
             let old = state.zoom;
             let factor = ui.input(|input| {
                 if input.modifiers.ctrl {
@@ -756,7 +771,9 @@ fn draw_document(
                 }
             }
         }
-        if state.board && state.workspace_ui(&response, paint, view, cache, focused) {
+        if state.board
+            && (state.workspace_ui(&response, paint, view, cache, focused) || state.collapsed)
+        {
             return;
         }
         if visible {
@@ -1109,6 +1126,7 @@ fn file_drags(ctx: &Context, state: &mut State, tabs: &tabs::Tabs) {
                 } => {
                     state.drag_origin = if ctx.layer_id_at(pos).is_some_and(|layer| {
                         [
+                            "canvas-folders",
                             "canvas-minimap",
                             "canvas-columns",
                             "canvas-tools",
@@ -1199,6 +1217,7 @@ impl eframe::App for Viewer {
         }
         state.poll_workspace(ctx, cache);
         state.watch(ctx);
+        state.poll_browser(ctx, &self.tabs);
         file_drags(ctx, state, &self.tabs);
         state.sources.clear();
         if state
@@ -1269,9 +1288,14 @@ impl eframe::App for Viewer {
         if state.files.is_empty() && !dropped.is_empty() {
             state.board = dropped[0].is_dir();
         }
+        if !dropped.is_empty() {
+            state.workspace.browser = None;
+            state.collapsed = false;
+        }
         state.open(dropped);
         state.add_canvases(folders, ctx);
-        let shortcuts = state.loading.is_none()
+        let shortcuts = !state.browser_modal()
+            && state.loading.is_none()
             && state.frames.is_none()
             && !state.manager.modal()
             && state.pending.is_none()
@@ -1424,7 +1448,7 @@ impl eframe::App for Viewer {
             SidePanel::left("files")
                 .default_width(216.)
                 .width_range(145.0..=410.)
-                .show(ctx, |ui| state.sidebar(ui, cache));
+                .show(ctx, |ui| state.file_panel(ui, cache));
         }
         if state.info {
             SidePanel::right("info")
@@ -1469,6 +1493,10 @@ impl eframe::App for Viewer {
         }
         state.confirm_drop(ctx);
         state.manage(ctx);
+        if let Some(browser) = state.workspace.browser.as_mut() {
+            browser.manage(ctx);
+            browser.confirm_drop(ctx);
+        }
         state.frame_dialog(ctx);
         if state.saving.is_none() && !state.archives.is_empty() {
             state.archives.retain(|directory| {

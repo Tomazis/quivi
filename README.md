@@ -104,3 +104,7 @@ Drop folders or comic archives from Explorer or the sidebar onto the canvas. Eac
 Choose **Arrange canvases** in the quick toolbar to see the whole group. Drag a grid near the middle of any side of another grid to snap it into place. Press **Esc** or **Done** to return. The padlock above a grid prevents dragging and closing. The × removes the grid from the workspace without deleting files.
 
 Japanese labels use Windows fonts such as Meiryo and Noto Sans JP. Install Japanese supplemental fonts if no compatible font is available.
+
+Browse folders in the sidebar without replacing the current canvas. **Open canvas** displays the listed folder or focuses its existing grid. Double-clicking an image opens it explicitly. **Open folders** at the top left lets you jump to a grid or collapse and expand it with − and +.
+
+Drag the title above a grid to move it, or drag anywhere on the grid in **Arrange canvases**. Grids can overlap. Hold Shift to bypass snapping. **Settings → Viewing → Switch canvas from** sets the zoom at which an image under the center of the viewport activates its grid (default 200%). Collapsed grids are skipped.

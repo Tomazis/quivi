@@ -47,6 +47,7 @@ pub struct Options {
     pub webtoon: bool,
     pub nearest_first: bool,
     pub full_zoom_percent: u32,
+    pub switch_zoom_percent: u32,
     pub preview_mib: usize,
     pub preview_side: u32,
     pub hide_files: bool,
@@ -115,6 +116,7 @@ impl Default for Options {
             webtoon: false,
             nearest_first: true,
             full_zoom_percent: 150,
+            switch_zoom_percent: 200,
             preview_mib: 128,
             preview_side: 320,
             hide_files: false,
@@ -209,6 +211,7 @@ pub fn load() -> Options {
             options.cache = options.cache.clamp(1, 10000);
             options.columns = options.columns.min(256);
             options.full_zoom_percent = options.full_zoom_percent.clamp(25, 6400);
+            options.switch_zoom_percent = options.switch_zoom_percent.clamp(25, 6400);
             options.preview_mib = options.preview_mib.clamp(8, 8192);
             options.preview_side = options.preview_side.clamp(64, 512);
             if options.shortcuts_version == 0 {
@@ -581,6 +584,14 @@ fn settings_tab(
                 ui.label(translate("Full resolution from"));
                 ui.add(
                     DragValue::new(&mut options.full_zoom_percent)
+                        .range(25..=6400)
+                        .suffix("%"),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label(translate("Switch canvas from"));
+                ui.add(
+                    DragValue::new(&mut options.switch_zoom_percent)
                         .range(25..=6400)
                         .suffix("%"),
                 );
